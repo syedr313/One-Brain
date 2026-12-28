@@ -1,0 +1,28 @@
+# One Brain CI. This file lives in docs/ci/ because the repo snapshot has no
+# .github/workflows directory yet. To activate: GitHub repo -> Add file ->
+# Create new file -> path .github/workflows/ci.yml -> paste this content.
+# See docs/ci/README.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Zero dependencies: no npm install needed.
+      - name: Run tests
+        run: npm test
+      - name: Smoke — API health
+        run: |
+          ONE_BRAIN_VAULT="$(mktemp -d)" PORT=8799 node apps/api/src/server.mjs &
+          sleep 2
+          curl -fsS http://127.0.0.1:8799/health
+          curl -fsS http://127.0.0.1:8799/ | grep -qi "One Brain"

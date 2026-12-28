@@ -22,3 +22,30 @@ button:hover{filter:brightness(1.12)}.row{display:flex;gap:10px}.row input{flex:
 .hint{color:var(--muted);font-size:13px}pre{background:#0d1430;border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto}
 code{color:var(--accent2)}footer{padding:24px 5vw;color:var(--muted);border-top:1px solid var(--line)}
 @media(max-width:640px){.row{flex-direction:column}nav button{flex:1}}
+
+/* Phases 2-5: hash-router PWA additions */
+.skip{position:absolute;left:-9999px}.skip:focus{left:12px;top:12px;background:var(--card);padding:8px 12px;border-radius:8px;z-index:10}
+a{color:var(--accent2)}a:hover{text-decoration:underline}
+.brand{display:flex;gap:12px;align-items:center;color:var(--text);text-decoration:none}.brand small{display:block;color:var(--muted)}
+#tabs a{color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:9px 14px;text-decoration:none}
+#tabs a.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.banner{margin:10px 5vw 0;padding:10px 14px;border:1px solid #8a6d1f;background:#2a220e;color:#ffd97a;border-radius:12px;font-size:14px}
+.field{display:block;margin:7px 0}.field span{display:block;font-size:13px;color:var(--muted);margin-bottom:2px}
+select{width:100%;margin:7px 0;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0d1430;color:var(--text);font:inherit}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--muted)}
+button.danger{background:linear-gradient(90deg,#c0392b,#922b21)}
+.warn{color:#ffd97a}.msg{min-height:1.2em;color:var(--accent2)}
+.body-text{white-space:pre-wrap;color:var(--text)}
+.row.between{justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--accent2)}
+footer nav{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px}
+#bottomBar{display:none}
+:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+@media(max-width:640px){
+  #tabs{display:none}
+  main{padding-bottom:110px}
+  #bottomBar{display:flex;position:fixed;left:0;right:0;bottom:0;background:#0d1430ee;border-top:1px solid var(--line);backdrop-filter:blur(8px);z-index:5}
+  #bottomBar a{flex:1;text-align:center;padding:14px 4px;color:var(--muted);text-decoration:none;font-size:13px}
+  #bottomBar a.active{color:#fff;background:var(--accent)}
+  table{font-size:12px}
+}

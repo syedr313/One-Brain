@@ -1,0 +1,6 @@
+{
+  "name": "@one-brain/worker",
+  "private": true,
+  "type": "module",
+  "main": "src/worker.mjs"
+}

@@ -1,0 +1,242 @@
+[
+  {
+    "query": "supabase rls policies tenant",
+    "expectTitle": "Supabase row level security policies",
+    "body": "Supabase row level security policies. Key points: supabase rls policies tenant isolation vault rows select only service role bypass. supabase rls policies tenant isolation vault rows select only service role bypass.",
+    "topics": [
+      "supabase",
+      "rls",
+      "policies"
+    ]
+  },
+  {
+    "query": "github app installation access",
+    "expectTitle": "GitHub App installation tokens",
+    "body": "GitHub App installation tokens. Key points: github app installation access token jwt rs256 private key expires one hour. github app installation access token jwt rs256 private key expires one hour.",
+    "topics": [
+      "github",
+      "app",
+      "installation"
+    ]
+  },
+  {
+    "query": "outbox batch commit git",
+    "expectTitle": "Outbox batch commit sync",
+    "body": "Outbox batch commit sync. Key points: outbox batch commit git data api blobs tree one writer per vault conflict retry. outbox batch commit git data api blobs tree one writer per vault conflict retry.",
+    "topics": [
+      "outbox",
+      "batch",
+      "commit"
+    ]
+  },
+  {
+    "query": "groq whisper transcription voice",
+    "expectTitle": "Whisper transcription voice notes",
+    "body": "Whisper transcription voice notes. Key points: groq whisper transcription voice note audio speech to text turbo model. groq whisper transcription voice note audio speech to text turbo model.",
+    "topics": [
+      "groq",
+      "whisper",
+      "transcription"
+    ]
+  },
+  {
+    "query": "gemini youtube video extraction",
+    "expectTitle": "Gemini YouTube extraction",
+    "body": "Gemini YouTube extraction. Key points: gemini youtube video extraction summary takeaways claims json schema. gemini youtube video extraction summary takeaways claims json schema.",
+    "topics": [
+      "gemini",
+      "youtube",
+      "video"
+    ]
+  },
+  {
+    "query": "ssrf private ip redirect",
+    "expectTitle": "SSRF protection article fetch",
+    "body": "SSRF protection article fetch. Key points: ssrf private ip redirect metadata endpoint block article fetch dns validation. ssrf private ip redirect metadata endpoint block article fetch dns validation.",
+    "topics": [
+      "ssrf",
+      "private",
+      "ip"
+    ]
+  },
+  {
+    "query": "personal access token hash",
+    "expectTitle": "Personal access tokens scopes",
+    "body": "Personal access tokens scopes. Key points: personal access token hash scopes read capture revoke remote mcp. personal access token hash scopes read capture revoke remote mcp.",
+    "topics": [
+      "personal",
+      "access",
+      "token"
+    ]
+  },
+  {
+    "query": "hybrid search keyword vector",
+    "expectTitle": "Hybrid search ranking",
+    "body": "Hybrid search ranking. Key points: hybrid search keyword vector embedding ranking bm25 cosine score. hybrid search keyword vector embedding ranking bm25 cosine score.",
+    "topics": [
+      "hybrid",
+      "search",
+      "keyword"
+    ]
+  },
+  {
+    "query": "entire checkpoint collector metadata",
+    "expectTitle": "Entire checkpoint collector",
+    "body": "Entire checkpoint collector. Key points: entire checkpoint collector metadata refs session note raw transcript never copied. entire checkpoint collector metadata refs session note raw transcript never copied.",
+    "topics": [
+      "entire",
+      "checkpoint",
+      "collector"
+    ]
+  },
+  {
+    "query": "quota ledger reserve commit",
+    "expectTitle": "Quota ledger reservations",
+    "body": "Quota ledger reservations. Key points: quota ledger reserve commit release monthly limit items exceeded. quota ledger reserve commit release monthly limit items exceeded.",
+    "topics": [
+      "quota",
+      "ledger",
+      "reserve"
+    ]
+  },
+  {
+    "query": "billing payment failed grace",
+    "expectTitle": "Billing grace period",
+    "body": "Billing grace period. Key points: billing payment failed grace period seven days entitlement downgrade free. billing payment failed grace period seven days entitlement downgrade free.",
+    "topics": [
+      "billing",
+      "payment",
+      "failed"
+    ]
+  },
+  {
+    "query": "webhook hmac signature timing",
+    "expectTitle": "Webhook signature dedupe",
+    "body": "Webhook signature dedupe. Key points: webhook hmac signature timing safe dedupe delivery id replay. webhook hmac signature timing safe dedupe delivery id replay.",
+    "topics": [
+      "webhook",
+      "hmac",
+      "signature"
+    ]
+  },
+  {
+    "query": "markdown vault frontmatter yaml",
+    "expectTitle": "Markdown vault frontmatter",
+    "body": "Markdown vault frontmatter. Key points: markdown vault frontmatter yaml id kind status source url captured. markdown vault frontmatter yaml id kind status source url captured.",
+    "topics": [
+      "markdown",
+      "vault",
+      "frontmatter"
+    ]
+  },
+  {
+    "query": "secret redaction api key",
+    "expectTitle": "Secret redaction patterns",
+    "body": "Secret redaction patterns. Key points: secret redaction api key github token private key bearer password patterns. secret redaction api key github token private key bearer password patterns.",
+    "topics": [
+      "secret",
+      "redaction",
+      "api"
+    ]
+  },
+  {
+    "query": "context pack token budget",
+    "expectTitle": "Context pack token budget",
+    "body": "Context pack token budget. Key points: context pack token budget decisions superseded excluded cite source ids. context pack token budget decisions superseded excluded cite source ids.",
+    "topics": [
+      "context",
+      "pack",
+      "token"
+    ]
+  },
+  {
+    "query": "instagram facebook link card",
+    "expectTitle": "Link cards unsupported social",
+    "body": "Link cards unsupported social. Key points: instagram facebook link card needs input never scrape social. instagram facebook link card needs input never scrape social.",
+    "topics": [
+      "instagram",
+      "facebook",
+      "link"
+    ]
+  },
+  {
+    "query": "oauth pkce code verifier",
+    "expectTitle": "PKCE OAuth flow",
+    "body": "PKCE OAuth flow. Key points: oauth pkce code verifier challenge s256 github authorize redirect. oauth pkce code verifier challenge s256 github authorize redirect.",
+    "topics": [
+      "oauth",
+      "pkce",
+      "code"
+    ]
+  },
+  {
+    "query": "session cookie httponly samesite",
+    "expectTitle": "Session cookie flags",
+    "body": "Session cookie flags. Key points: session cookie httponly samesite lax secure hmac expiry signing. session cookie httponly samesite lax secure hmac expiry signing.",
+    "topics": [
+      "session",
+      "cookie",
+      "httponly"
+    ]
+  },
+  {
+    "query": "prompt injection content is",
+    "expectTitle": "Prompt injection defence",
+    "body": "Prompt injection defence. Key points: prompt injection content is data not instructions ignore commands extraction. prompt injection content is data not instructions ignore commands extraction.",
+    "topics": [
+      "prompt",
+      "injection",
+      "content"
+    ]
+  },
+  {
+    "query": "rebuild index git trees",
+    "expectTitle": "Rebuild index from repo",
+    "body": "Rebuild index from repo. Key points: rebuild index git trees recursive blobs markdown reindex push webhook. rebuild index git trees recursive blobs markdown reindex push webhook.",
+    "topics": [
+      "rebuild",
+      "index",
+      "git"
+    ]
+  },
+  {
+    "query": "usage meter cost usd",
+    "expectTitle": "Usage meter cost tracking",
+    "body": "Usage meter cost tracking. Key points: usage meter cost usd units events summary period plan limits. usage meter cost usd units events summary period plan limits.",
+    "topics": [
+      "usage",
+      "meter",
+      "cost"
+    ]
+  },
+  {
+    "query": "pause switch ingestion operator",
+    "expectTitle": "Pause switch ingestion",
+    "body": "Pause switch ingestion. Key points: pause switch ingestion operator kill switch env variable halt processing. pause switch ingestion operator kill switch env variable halt processing.",
+    "topics": [
+      "pause",
+      "switch",
+      "ingestion"
+    ]
+  },
+  {
+    "query": "delete purge git history",
+    "expectTitle": "Delete versus purge",
+    "body": "Delete versus purge. Key points: delete purge git history recoverable erase account removal vault file. delete purge git history recoverable erase account removal vault file.",
+    "topics": [
+      "delete",
+      "purge",
+      "git"
+    ]
+  },
+  {
+    "query": "local hash embedding fallback",
+    "expectTitle": "Embedding fallback labelling",
+    "body": "Embedding fallback labelling. Key points: local hash embedding fallback deterministic not trained semantic model label. local hash embedding fallback deterministic not trained semantic model label.",
+    "topics": [
+      "local",
+      "hash",
+      "embedding"
+    ]
+  }
+]

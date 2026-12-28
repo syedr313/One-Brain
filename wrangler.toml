@@ -1,15 +1,68 @@
-# Placeholder only — nothing deployed. No secrets in this file.
-# Secrets go in `wrangler secret put`, never here.
+# One Brain Cloudflare Worker (Phases 2-5 code). NOT deployed yet:
+# activation is env/accounts only — follow docs/ACTIVATION.md click by click.
+# No secrets in this file, ever. Secrets go in `wrangler secret put NAME`.
 name = "one-brain-api"
-main = "apps/api/src/server.mjs"
+main = "apps/worker/src/worker.mjs"
 compatibility_date = "2026-12-28"
-# NOTE: Phase 0+1 API uses Node http + local vault. A Workers adapter
-# (fetch handler + Supabase) is Phase 2 work; do not deploy this as-is.
+# The shared handler/core use node:crypto (and node:fs only on local paths).
+compatibility_flags = ["nodejs_compat"]
+
+# Non-secret placeholders. Replace PUBLIC_BASE_URL with the real origin
+# (workers.dev subdomain first, custom domain later) before going live.
 [vars]
-ONE_BRAIN_PHASE = "0+1-local"
-# [[r2_buckets]]
-# binding = "UPLOADS"
-# bucket_name = "one-brain-uploads"
-# [[queues.producers]]
-# binding = "INGESTION_QUEUE"
-# queue = "one-brain-ingestion"
+ONE_BRAIN_PHASE = "2-5"
+PUBLIC_BASE_URL = "https://one-brain-api.example.workers.dev"
+BILLING_PROVIDER = "dodo"
+ONE_BRAIN_PAUSE_INGESTION = "0"
+# ONE_BRAIN_VAULT_REPO = "owner/one-brain-vault"
+# ONE_BRAIN_VAULT_ID = "<supabase vaults.id uuid>"
+# ONE_BRAIN_OWNER_GITHUB_LOGINS = "your-github-login"  # REQUIRED with auth: single-tenant owner allowlist
+# STAFF_GITHUB_LOGINS = "your-github-login"
+# ALLOW_LOCAL_MODE = "1"  # WARNING: open unauthenticated API. Never set in production.
+# MCP_AUDIENCE = "https://one-brain-api.example.workers.dev/mcp"
+
+# Ingestion queue: capture POSTs enqueue here; the queue consumer runs the
+# core IngestionEngine. Create with:
+#   npx wrangler queues create one-brain-ingestion
+#   npx wrangler queues create one-brain-ingestion-dlq
+[[queues.producers]]
+binding = "INGEST_QUEUE"
+queue = "one-brain-ingestion"
+
+[[queues.consumers]]
+queue = "one-brain-ingestion"
+max_batch_size = 5
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "one-brain-ingestion-dlq"
+
+# Uploads in flight (temporary). Create with:
+#   npx wrangler r2 bucket create one-brain-uploads
+[[r2_buckets]]
+binding = "UPLOADS"
+bucket_name = "one-brain-uploads"
+
+# Cron: weekly digest Mon 08:00 UTC; nightly reconcile 02:30 UTC.
+[triggers]
+crons = ["0 8 * * 1", "30 2 * * *"]
+
+# Secrets — set each with `npx wrangler secret put NAME` (never commit):
+#   GITHUB_OAUTH_CLIENT_ID          GitHub OAuth app client id
+#   GITHUB_OAUTH_CLIENT_SECRET      GitHub OAuth app client secret
+#   SESSION_SECRET                  long random string (openssl rand -hex 32)
+#   GITHUB_APP_ID                   GitHub App id
+#   GITHUB_APP_PRIVATE_KEY          GitHub App private key PEM (\\n-escaped ok)
+#   GITHUB_APP_INSTALLATION_ID      installation id on the vault repo
+#   GITHUB_WEBHOOK_SECRET           secret set on the GitHub App webhook
+#   SUPABASE_URL                    https://<project>.supabase.co
+#   SUPABASE_ANON_KEY               anon key (RLS-bound)
+#   SUPABASE_SERVICE_ROLE_KEY       service role key (server only, bypasses RLS)
+#   GEMINI_API_KEY                  Google AI Studio paid key
+#   GROQ_API_KEY                    Groq key (transcription)
+#   DODO_API_KEY                    Dodo Payments key (or PADDLE_API_KEY)
+#   BILLING_WEBHOOK_SECRET          Dodo/Paddle webhook secret
+#   BILLING_PRODUCT_PLUS            product/price id for Plus ($4)
+#   BILLING_PRODUCT_PRO             product/price id for Pro ($9)
+#   TELEGRAM_BOT_TOKEN              BotFather token
+#   TELEGRAM_WEBHOOK_SECRET         secret you choose for setWebhook
+#   TELEGRAM_ALLOWED_CHAT_IDS       REQUIRED with TELEGRAM_WEBHOOK_SECRET: chat ids allowed to capture

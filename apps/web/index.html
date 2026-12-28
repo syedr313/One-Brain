@@ -1,46 +1,56 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8">
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>One Brain — one memory, every project, every agent</title>
 <meta name="description" content="Entire records locally. One Brain collects short notes into a private vault you own and serves them to any MCP agent.">
-<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="/styles.css"></head><body>
-<header><div class="brand"><span class="orb"></span><div><strong>One Brain</strong><small>one memory · every project · every agent</small></div></div>
-<div id="status" class="pill">checking vault…</div></header>
-<nav id="tabs">
-<button data-view="capture" class="active">Capture</button><button data-view="inbox">Inbox</button>
-<button data-view="search">Search</button><button data-view="projects">Projects</button>
-<button data-view="connect">Connect agents</button><button data-view="vault">Vault</button></nav>
-<main>
-<section class="hero"><h1>Switch laptop. Switch agent.<br><span>Keep the memory.</span></h1>
-<p>Entire stays unchanged and records sessions in each project. One Brain collects only short notes into a private vault you own — never raw transcripts, never secrets — and serves a small, sourced context pack to any MCP tool.</p>
-<div class="flow"><span>5 projects</span>→<span>Entire (unchanged)</span>→<span>short notes</span>→<span>private vault</span>→<span>Cursor · Claude · Codex · Grok</span></div></section>
-
-<section id="view-capture" class="view active"><h2>Capture</h2>
-<div class="grid"><form id="noteForm" class="card"><h3>Note</h3>
-<input name="title" placeholder="Title" required><textarea name="body" placeholder="Decided / why / failed / next…" rows="5"></textarea>
-<input name="project" placeholder="Project slug (optional)"><button>Save note</button></form>
-<form id="linkForm" class="card"><h3>Link (secondary)</h3>
-<input name="url" placeholder="https://… (or leave empty and save the note)"><textarea name="note" placeholder="Why you saved it (makes it searchable)" rows="3"></textarea>
-<input name="project" placeholder="Project slug (optional)"><button>Save link card</button>
-<p class="hint">Instagram/Facebook are never scraped. We save a link card and ask for a file or your note.</p></form></div>
-<p id="captureMsg" role="status"></p></section>
-
-<section id="view-inbox" class="view"><h2>Inbox</h2><div id="inboxList" class="list"></div></section>
-<section id="view-search" class="view"><h2>Search</h2>
-<form id="searchForm" class="row"><input name="q" placeholder="What did we decide about auth?" aria-label="Search query"><button>Search</button></form>
-<p class="hint">Hybrid keyword + local hash-vector fallback (not a trained semantic model). Superseded decisions are excluded.</p>
-<div id="searchList" class="list"></div></section>
-<section id="view-projects" class="view"><h2>Projects</h2><div id="projectList" class="grid"></div>
-<form id="projectForm" class="card"><h3>New project</h3><input name="name" placeholder="Project name" required>
-<textarea name="goal" placeholder="Goal and rules" rows="3"></textarea><button>Create project</button></form></section>
-<section id="view-connect" class="view"><h2>Connect agents</h2><div class="card">
-<p>Add this MCP server to Cursor, Claude Code, Codex, Antigravity or any MCP client:</p>
-<pre id="mcpConfig"></pre><button id="copyConfig">Copy config</button>
-<p class="hint">Or run <code>node apps/cli/src/cli.mjs connect</code> (dry run; add <code>--write &lt;config&gt;</code> to write). Remote MCP + OAuth is not live yet.</p></div></section>
-<section id="view-vault" class="view"><h2>Vault status</h2><div id="vaultCard" class="card"></div>
-<div class="card"><h3>Honest limits (Phase 0+1)</h3><ul>
-<li>Local Markdown vault only. GitHub sync, Supabase and Cloudflare are prepared, not live.</li>
-<li>No AI extraction or transcription yet; link cards need your note to be searchable.</li>
-<li>Entire collector reads checkpoint metadata only. Unpushed work does not reach a new laptop.</li></ul></div></section>
-</main><footer>Private by design · vault you own · no scraping · no raw session logs in the brain</footer>
-<script src="/app.js"></script></body></html>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<header>
+  <a class="brand" href="#/home" aria-label="One Brain home">
+    <span class="orb" aria-hidden="true"></span>
+    <span><strong>One Brain</strong><small>one memory · every project · every agent</small></span>
+  </a>
+  <div id="status" class="pill" role="status">checking vault…</div>
+</header>
+<div id="modeBanner" class="banner" hidden></div>
+<nav id="tabs" aria-label="Main">
+  <a href="#/home" data-route="home">Home</a>
+  <a href="#/inbox" data-route="inbox">Inbox</a>
+  <a href="#/search" data-route="search">Search</a>
+  <a href="#/projects" data-route="projects">Projects</a>
+  <a href="#/connect" data-route="connect">Connect agents</a>
+  <a href="#/vault" data-route="vault">Vault</a>
+  <a href="#/usage" data-route="usage">Usage</a>
+  <a href="#/settings" data-route="settings">Settings</a>
+</nav>
+<main id="view" tabindex="-1" aria-live="polite"></main>
+<footer>
+  <p>Private by design · vault you own · no scraping · no raw session logs in the brain</p>
+  <nav aria-label="Legal and help">
+    <a href="#/onboarding">Get started</a>
+    <a href="#/pricing">Pricing</a>
+    <a href="#/security">Security</a>
+    <a href="#/privacy">Privacy</a>
+    <a href="#/terms">Terms</a>
+    <a href="#/refunds">Refunds</a>
+    <a href="#/changelog">Changelog</a>
+    <a href="#/status">Status</a>
+    <a href="#/admin">Admin</a>
+  </nav>
+</footer>
+<nav id="bottomBar" aria-label="Mobile">
+  <a href="#/home" data-route="home">Home</a>
+  <a href="#/inbox" data-route="inbox">Inbox</a>
+  <a href="#/search" data-route="search">Search</a>
+  <a href="#/projects" data-route="projects">Projects</a>
+  <a href="#/settings" data-route="settings">Settings</a>
+</nav>
+<script src="/app.js"></script>
+</body>
+</html>

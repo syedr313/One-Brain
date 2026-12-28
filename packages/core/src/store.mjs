@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, appendFileSync, realpathSync, lstatSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, appendFileSync, realpathSync, lstatSync, unlinkSync } from 'node:fs';
 import { join, dirname, relative, resolve, sep } from 'node:path';
 import { parseMarkdown, renderMarkdown, normalizeItem, normalizeRead, itemPath, slugify, assertValidId } from './vault.mjs';
 import { searchItems } from './rank.mjs';
@@ -45,6 +45,22 @@ export class VaultStore{
     return items.sort((a,b)=>String(b.captured_at||'').localeCompare(String(a.captured_at||'')));
   }
   get(id){try{assertValidId(id);}catch{return null;}return this.list().find(i=>i.id===id)||null;}
+  upsert(input){return this.save(input);}
+  // Truthful delete: true only when a file was actually removed.
+  deleteByPath(relPath){
+    if(!relPath||typeof relPath!=='string')return false;
+    let full; try{full=this.#contained(relPath);}catch{return false;}
+    if(full===this.root||!existsSync(full))return false;
+    const st=lstatSync(full);
+    if(st.isDirectory()||st.isSymbolicLink())return false;
+    unlinkSync(full);
+    return true;
+  }
+  delete(id){
+    const item=this.get(id);
+    if(!item)return false;
+    return this.deleteByPath(item.path);
+  }
   save(input){
     const item=normalizeItem(input);
     if(item.source_ref){ // dedupe Entire checkpoints / external refs
