@@ -1,0 +1,25 @@
+{
+  "background_color": "#0b1020",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "name": "One Brain",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "text": "text",
+      "title": "title",
+      "url": "url"
+    }
+  },
+  "short_name": "One Brain",
+  "start_url": "/",
+  "theme_color": "#7c5cff"
+}

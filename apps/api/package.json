@@ -1,0 +1,1 @@
+{"name":"@one-brain/api","scripts":{"start":"node src/server.mjs"},"type":"module","version":"0.1.0"}

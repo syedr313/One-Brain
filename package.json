@@ -1,0 +1,20 @@
+{
+  "description": "One memory across projects, devices and AI agents. Entire unchanged + thin One Brain layer.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "one-brain",
+  "private": true,
+  "scripts": {
+    "cli": "node apps/cli/src/cli.mjs",
+    "mcp": "node apps/mcp/src/server.mjs",
+    "start": "node apps/api/src/server.mjs",
+    "test": "node --test 'tests/*.test.mjs'"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
+}

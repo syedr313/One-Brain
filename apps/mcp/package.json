@@ -1,0 +1,1 @@
+{"bin":{"onebrain-mcp":"src/server.mjs"},"name":"@one-brain/mcp","scripts":{"start":"node src/server.mjs"},"type":"module","version":"0.1.0"}

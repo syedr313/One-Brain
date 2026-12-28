@@ -1,0 +1,3 @@
+refs/entire/checkpoints/v1	abc1234	Use Supabase auth for shop-app
+refs/entire/checkpoints/v1	def5678	Fix password reset flow
+refs/heads/main	9999999	Unrelated branch commit
