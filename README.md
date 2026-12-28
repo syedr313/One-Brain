@@ -15,13 +15,17 @@ and serves them to any MCP tool. Notes and links are secondary.
 
 ## Status (honest)
 
-**Code complete for Phases 0–5. Not live yet.** Activation is env/accounts
-only — GitHub OAuth + App, Supabase, Cloudflare, Gemini/Groq, billing,
-Telegram — following [docs/ACTIVATION.md](docs/ACTIVATION.md) click by
-click. Until those accounts exist, everything runs locally in **local mode**
-(no auth env: open API on loopback only, `x-one-brain-mode: local` header).
-Partial auth env fails closed (`503 auth_not_configured`); auth mode also
-requires `ONE_BRAIN_OWNER_GITHUB_LOGINS` (single-tenant owner allowlist).
+**Code complete, multi-tenant. Not live yet.** Activation is env/accounts
+only — Cloudflare Workers free + Supabase free (Google login + database) +
+a GitHub App — following [docs/ACTIVATION.md](docs/ACTIVATION.md).
+Sign in with Google (GitHub sign-in also works) → Connect GitHub
+(auto-creates a private `one-brain-vault`, manual fallback box if needed)
+→ vault ready. Every user is an isolated tenant. Until those accounts
+exist, everything runs locally in **local-dev mode** (no auth env: open
+API on loopback only, per-user file vaults, `x-one-brain-dev-user` header
+selects a dev user for isolation testing). Partial auth env fails closed
+(`503 auth_not_configured`); production fails closed without Supabase
+(`503 supabase_not_configured`) — no authoritative in-memory state.
 `ALLOW_LOCAL_MODE=1` explicitly overrides the loopback/Worker guard —
 an open API, never for production. Public `GET /health` is `{"ok":true}`
 only; configured flags live at staff/local `GET /v1/health/detail` and
@@ -47,10 +51,11 @@ node apps/cli/src/cli.mjs collect-entire --repo /path/to/project
 CLI and MCP-stdio saves also append to `<vault>/.onebrain-outbox.jsonl`;
 the next API vault sync drains that file and flushes it to the private
 GitHub vault repo — manual `POST /v1/vault/sync`, or automatic on the Node
-API with `ONE_BRAIN_SYNC_INTERVAL_SEC=<seconds>` (Worker: the scheduled
-cron drains the shared outbox). Quotas/usage run on calendar-month (UTC)
-windows. Telegram captures bucket to the first owner login unless
-`TELEGRAM_OWNER_USER_ID` is set.
+API with `ONE_BRAIN_SYNC_INTERVAL_SEC=<seconds>` (with the durable
+backend configured the timer iterates every stored vault mapping;
+Worker: the scheduled cron does the same). Quotas/usage run on calendar-month (UTC)
+windows. Telegram captures belong to the tenant named by
+`TELEGRAM_USER_ID` (legacy alias `TELEGRAM_OWNER_USER_ID`).
 
 MCP: stdio (`node apps/mcp/src/server.mjs` with `ONE_BRAIN_VAULT` set) and
 remote (`POST /mcp`, Bearer PAT with read/capture scope). Tools:
@@ -62,7 +67,10 @@ implementation in `apps/mcp/src/tools.mjs`.
 
 `GET /health` (`{"ok":true}` only) · `GET /v1/health/detail`
 (staff/local: phase, mode, configured flags) · `GET /metrics` ·
-`GET /v1/audit` (staff/local) · `GET /auth/github` + callback ·
+`GET /v1/audit` (staff/local) · `GET /auth/google` + callback · `GET /auth/github` + callback ·
+`GET /auth/github/connect` + callback · `GET /v1/vault/connect` ·
+`GET /v1/graph` · `GET /v1/graph.svg` · `GET /v1/graph.mermaid` ·
+`GET /v1/export.json` ·
 `POST /auth/logout` · `GET /v1/me` · `POST|GET|DELETE /v1/tokens`
 (PATs, shown once) · `POST /v1/notes` · `POST /v1/knowledge` ·
 `POST /v1/knowledge/search` · `GET|DELETE /v1/knowledge/:id` ·
@@ -95,9 +103,11 @@ fake success.
   history keeps past versions; purge is manual and documented.
 - Entire collector reads checkpoint ref metadata only; raw transcripts and
   secrets never enter the brain vault. Unpushed work does not reach a new laptop.
-- Worker store is **non-durable even with Supabase env set**: in-memory
-  per-isolate reads, Supabase write-through only until Supabase-backed
-  reads are wired. A cold isolate starts empty.
+- Durable state is Supabase PostgREST (items/projects/links/PATs/jobs/
+  usage/billing/dedupe/outbox/audit/users/vault mapping), every query
+  `user_id`-scoped; the local file vault is local-dev only, labelled.
+  Free-tier limits apply (Supabase pause/2 projects, Workers 10ms CPU,
+  Google verification/domain) — see ACTIVATION warnings.
 
 Docs: [ACTIVATION](docs/ACTIVATION.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) ·
 [SECURITY](docs/SECURITY.md) · [SETUP](docs/SETUP.md) ·

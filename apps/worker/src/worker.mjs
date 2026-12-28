@@ -1,31 +1,21 @@
-// Cloudflare Worker entry for One Brain (Phases 2-5).
+// Cloudflare Worker entry for One Brain (multi-tenant, durable).
 //   export default { fetch, queue, scheduled }
 //
 // fetch: adapts the Request to the same route logic as the Node API
-// (apps/api/src/handler.mjs) — health, MCP metadata + POST /mcp, webhook
-// signature verification + dedupe, auth, billing, digest, admin. Ingestion
-// POSTs are enqueued to env.INGEST_QUEUE when the queue binding exists
-// (202 queued); the queue consumer runs the core IngestionEngine.
-//
-// Honest limits: a Worker has no local filesystem vault. The store below
-// is NON-DURABLE: in-memory per isolate, and reads are served from that
-// memory only. Even with SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY set,
-// Supabase is currently write-through only (column-mapped upserts when
-// ONE_BRAIN_VAULT_ID is a UUID) — Supabase-backed reads are NOT wired yet,
-// so a cold isolate starts empty. Do not treat the Worker as durable
-// storage until that lands; the GitHub Markdown repo remains the intended
-// source of truth. This module imports cleanly in Node for tests: no
-// top-level Cloudflare globals are touched.
-//
-// Fail closed (H2): /v1/* and /mcp refuse 503 auth_not_configured unless
-// auth env is fully configured (OAuth id + secret + SESSION_SECRET) or
-// ALLOW_LOCAL_MODE=1 is set explicitly (open API — documented risk).
+// (apps/api/src/handler.mjs) and serves the web app from the ASSETS static
+// binding (wrangler [assets], apps/web) with an embedded shell fallback.
+// Authoritative state is Supabase PostgREST (durable.mjs): reads reload
+// the tenant's rows, writes are awaited before the response. There is NO
+// authoritative in-memory store. Production (default on the Worker) fails
+// closed without SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY; ALLOW_LOCAL_MODE=1
+// is the explicit local-dev escape hatch (open API, in-memory, labelled).
+// Queues/R2/crons/billing/Telegram are OPTIONAL adapters, not launch needs.
 import * as coreIndex from '../../../packages/core/src/index.mjs';
 import { createHandler, isAuthConfigured } from '../../api/src/handler.mjs';
 import { weeklyDigest } from '../../api/src/digest.mjs';
 
 const core = { ...coreIndex };
-for (const mod of ['auth', 'github-sync', 'supabase', 'providers', 'ingestion', 'billing', 'observability']) {
+for (const mod of ['auth', 'github-sync', 'supabase', 'providers', 'ingestion', 'billing', 'observability', 'tenant', 'durable', 'graph', 'supabase-auth', 'github-connect']) {
   try { Object.assign(core, await import(`../../../packages/core/src/${mod}.mjs`)); }
   catch { /* module absent: handler fallbacks apply */ }
 }
@@ -131,13 +121,16 @@ export class WorkerStore {
       items: items.length, projects: this.projects().length,
       inbox: items.filter(i => i.status === 'inbox' || i.status === 'needs_input').length,
       decisions: items.filter(i => i.kind === 'decision' && !i.superseded_by).length,
-      storage: 'non-durable Worker store (in-memory reads; Supabase write-through only until Supabase-backed reads are wired — docs/ACTIVATION.md)',
+      storage: 'local-dev in-memory store (labelled; production uses Supabase durable backend)',
     };
   }
 }
 
 // H4: wherever VaultSync is constructed, pass verifyRepo so flush
 // re-checks the repo is still private before writing (pause on public).
+// LEGACY LOCAL TENANT ONLY: env repo + env installation. Tenant sync goes
+// through the handler's per-user mapping (handle.flushVaultSync(userId));
+// this helper must never be used for another tenant.
 export function makeWorkerVaultSync(env = {}, store = null, outbox = null) {
   if (!core.VaultSync || !env.ONE_BRAIN_VAULT_REPO || !env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) return null;
   const [owner, repo] = String(env.ONE_BRAIN_VAULT_REPO).split('/');
@@ -190,18 +183,24 @@ function syncConfigured(env = {}) {
 // in the same isolate. Tests pass fresh env objects for isolation.
 const handlerCache = new WeakMap();
 const rawStoreCache = new WeakMap();
+export function backendFor(env) {
+  return core.createDurableBackend ? core.createDurableBackend(env, fetch) : null;
+}
 function handlerFor(env, store) {
   if (!handlerCache.has(env)) {
-    const rawStore = store || new WorkerStore(env);
+    const backend = backendFor(env);
+    const rawStore = store || (backend && core.MemoryTenantStore ? new core.MemoryTenantStore('local') : new WorkerStore(env));
     rawStoreCache.set(env, rawStore);
     handlerCache.set(env, createHandler(rawStore, {
       env,
       fetchFn: fetch,
+      backend,
+      production: String(env.ALLOW_LOCAL_MODE ?? '') !== '1',
       logSink: (line) => console.log(line),
       // Shared isolate state: handler saves enqueue into the outbox the
       // scheduled handler drains; inline ingestion shares the queue
       // consumer's usage meter + quota ledger.
-      ...(sharedOutbox ? { outbox: sharedOutbox, outboxConfigured: syncConfigured(env) } : {}),
+      ...(sharedOutbox ? { outbox: sharedOutbox, outboxConfigured: syncConfigured(env) || !!backend } : {}),
       ...(sharedUsageMeter ? { usageMeter: sharedUsageMeter } : {}),
       ...(sharedQuotaLedger ? { quotaLedger: sharedQuotaLedger } : {}),
     }));
@@ -210,14 +209,48 @@ function handlerFor(env, store) {
 }
 export function _resetHandlerCacheForTests() { /* WeakMap entries die with env objects */ }
 
+function embeddedShell(env = {}) {
+  const google = !!(env.SUPABASE_URL && env.SUPABASE_ANON_KEY);
+  const github = !!(env.GITHUB_OAUTH_CLIENT_ID || env.GITHUB_CLIENT_ID);
+  const connect = !!(env.GITHUB_APP_CLIENT_ID || env.GITHUB_OAUTH_CLIENT_ID || env.GITHUB_CLIENT_ID);
+  const signIn = [
+    google ? '<a href="/auth/google">Sign in with Google</a>' : '',
+    github ? '<a href="/auth/github">Sign in with GitHub</a>' : '',
+  ].filter(Boolean).join(' (or ') + (google && github ? ')' : '');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One Brain</title></head><body><main>
+<h1>One Brain</h1><p>One memory across projects, devices and AI agents.</p>
+<ol><li>${signIn || 'Sign in is not configured on this deployment yet.'}</li>
+${connect ? '<li><a href="/auth/github/connect">Connect GitHub</a> — creates your private one-brain-vault</li>' : ''}
+<li>Vault ready — connect your agents over MCP.</li></ol>
+<p>Static assets binding not present in this deployment; the full web app
+ships in apps/web and is served via the ASSETS binding (wrangler.toml).</p>
+</main></body></html>`;
+}
 async function fetchHandler(request, env = {}, ctx = {}) {
   const url = new URL(request.url);
   const method = (request.method || 'GET').toUpperCase();
+  // Web app from the Worker: static assets binding first, embedded shell
+  // fallback. API/auth/MCP/health paths are never served as static.
+  const isApiPath = url.pathname.startsWith('/v1/') || url.pathname.startsWith('/auth/')
+    || url.pathname === '/mcp' || url.pathname === '/health' || url.pathname === '/metrics'
+    || url.pathname.startsWith('/.well-known/');
+  if ((method === 'GET' || method === 'HEAD') && !isApiPath) {
+    if (env.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      try {
+        const asset = await env.ASSETS.fetch(request);
+        if (asset && asset.status !== 404) return asset;
+      } catch { /* fall through to embedded shell */ }
+    }
+    if (url.pathname === '/' || url.pathname === '/index.html' || !url.pathname.includes('.'))
+      return new Response(embeddedShell(env), { headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' } });
+  }
   // H2 fail closed: a Worker is internet-facing by default, so /v1/* and
   // /mcp refuse unless auth is fully configured or ALLOW_LOCAL_MODE=1.
   if ((url.pathname.startsWith('/v1/') || url.pathname === '/mcp')
     && !isAuthConfigured(env) && String(env.ALLOW_LOCAL_MODE ?? '') !== '1') {
-    return jsonResponse(503, { error: { code: 'auth_not_configured', message: 'Auth is not fully configured on this Worker. Refusing to serve an open API.', cause: 'Auth is not fully configured on this Worker.', fix: 'Set GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, SESSION_SECRET and ONE_BRAIN_OWNER_GITHUB_LOGINS (docs/ACTIVATION.md), or ALLOW_LOCAL_MODE=1 only if you accept an open API.', docs: '/docs/errors/auth_not_configured' } }, env);
+    return jsonResponse(503, { error: { code: 'auth_not_configured', message: 'Auth is not fully configured on this Worker. Refusing to serve an open API.', cause: 'Auth is not fully configured on this Worker.', fix: 'Set a complete sign-in method (GitHub OAuth trio or Supabase Google trio) + SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY (docs/ACTIVATION.md), or ALLOW_LOCAL_MODE=1 only if you accept an open local-dev API.', docs: '/docs/errors/auth_not_configured' } }, env);
   }
   // Ingestion enqueue: when the queue binding exists, capture POSTs go to
   // the queue (202) instead of running extraction inline. H3: the SAME
@@ -237,32 +270,64 @@ async function fetchHandler(request, env = {}, ctx = {}) {
     const headers = {};
     request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
     const handle = handlerFor(env);
-    const auth = handle.authorize(headers, 'capture');
+    const auth = await handle.authorize(headers, 'capture');
     if (auth.error) return new Response(auth.error.body, { status: auth.error.status, headers: auth.error.headers });
-    const { userId: _clientUserId, vaultId: _clientVaultId, ...cleanPayload } = payload || {};
-    const quota = handle.quotaFor ? handle.quotaFor(String(auth.user.id || 'local')) : {};
+    const { userId: _clientUserId, vaultId: _clientVaultId, generation: _clientGeneration, ...cleanPayload } = payload || {};
+    // Stamp the account generation server-side (authorize resolved it):
+    // if the account is deleted and re-registered before this job runs,
+    // the consumer skips it on generation mismatch.
+    const generation = auth.user.generation
+      ?? (handle.accountGeneration ? await handle.accountGeneration(String(auth.user.id || 'local')) : null);
+    // Auth/production: never enqueue an unstamped job (authorize already
+    // fails closed; this is the belt-and-braces queue-side check).
+    if (generation == null && handle.backend
+      && (isAuthConfigured(env) || String(env.ALLOW_LOCAL_MODE ?? '') !== '1'))
+      return jsonResponse(409, { error: { code: 'account_deleting', message: 'No registered account for this capture.', cause: 'No registered account for this capture.', fix: 'Sign in again, then capture again.', docs: '/docs/errors/account_deleting' } }, env);
+    const quota = handle.quotaFor ? await handle.quotaFor(String(auth.user.id || 'local')) : {};
     const jobId = 'job_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    // Durable queued job FIRST so GET /v1/ingestions/:id finds it (and a
+    // restart cannot lose it); marked failed if the queue send fails.
+    if (handle.registerJob) {
+      const registered = await handle.registerJob(String(auth.user.id || 'local'), {
+        id: jobId, status: 'queued', itemId: null, generation,
+        platform: null, createdAt: new Date().toISOString(),
+      });
+      if (registered?.skipped)
+        return jsonResponse(409, { error: { code: 'account_deleting', message: 'This account is being deleted.', cause: 'This account is being deleted.', fix: 'Sign in again to create a fresh account once deletion finishes.', docs: '/docs/errors/account_deleting' } }, env);
+      await handle.flushPersistence?.(String(auth.user.id || 'local'));
+    }
+    try {
     await env.INGEST_QUEUE.send({
-      jobId, kind: 'ingestion', payload: cleanPayload,
-      userId: String(auth.user.id || 'local'), vaultId: handle.vaultId,
+      jobId, kind: 'ingestion', payload: cleanPayload, generation,
+      userId: String(auth.user.id || 'local'), vaultId: handle.vaultIdFor ? handle.vaultIdFor(String(auth.user.id || 'local')) : handle.vaultId,
       quotaLimit: quota.quotaLimit, mediaMinutesLimit: quota.mediaMinutesLimit,
       enqueuedAt: new Date().toISOString(),
     });
+    } catch (e) {
+      if (handle.registerJob) {
+        await handle.registerJob(String(auth.user.id || 'local'), {
+          id: jobId, status: 'failed', itemId: null, generation,
+          error: { code: 'queue_send_failed', message: 'Queue send failed.' },
+          createdAt: new Date().toISOString(),
+        }).catch(() => {});
+        await handle.flushPersistence?.(String(auth.user.id || 'local')).catch(() => {});
+      }
+      return jsonResponse(502, { error: { code: 'queue_send_failed', message: 'Ingestion queue send failed.', cause: 'Ingestion queue send failed.', fix: 'Retry the capture.', docs: '/docs/errors/queue_send_failed' } }, env);
+    }
     return jsonResponse(202, { ingestion: { id: jobId, status: 'queued', message: 'Queued for ingestion.' } }, env);
   }
   const headers = {};
   request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+  if (!headers['x-forwarded-proto']) headers['x-forwarded-proto'] = url.protocol.replace(':', '');
   const bodyText = method === 'GET' || method === 'HEAD' ? '' : await request.text();
   const handle = handlerFor(env);
   const out = await handle({ method, url: url.pathname + url.search, headers, bodyText });
   if (!out) {
-    // No static PWA in the Worker bundle yet: point at the API + docs.
-    // (Serve apps/web via Cloudflare Pages or the Node API; see ACTIVATION.)
     return jsonResponse(404, {
       error: {
-        code: 'not_found', message: 'Unknown route on the Worker API.',
-        cause: 'Unknown route on the Worker API.',
-        fix: 'Use /health, /mcp, /v1/* — or serve apps/web via Cloudflare Pages (docs/ACTIVATION.md).',
+        code: 'not_found', message: 'Unknown route.',
+        cause: 'Unknown route.',
+        fix: 'Use /, /health, /mcp, /v1/* (docs/ACTIVATION.md).',
         docs: '/docs/errors/not_found',
       },
     }, env);
@@ -278,20 +343,25 @@ function jsonResponse(status, obj, env = {}) {
 }
 
 // Queue consumer: run each ingestion job through the core IngestionEngine
-// with env providers. Failed jobs throw so Cloudflare retries them (then
+// with env providers. Durable contract (backend configured): final job is
+// saved via the backend under the QUEUE job id, usage is recorded durably
+// and idempotently per job, vault sync flushes to the user's own mapped
+// repo, and flushPersistence() completes BEFORE ack — a persistence
+// failure retries instead of acking lost work. Redelivery of a completed
+// job is a no-op ack. Failed jobs throw so Cloudflare retries them (then
 // dead-letters per wrangler.toml); needs_input link cards ack normally.
 async function queueHandler(batch, env = {}, ctx = {}) {
   const handle = handlerFor(env);
+  const backend = handle.backend || null;
   const store = handle.store; // wrapped: engine saves enqueue vault upserts
-  const rawStore = rawStoreCache.get(env) || store;
   const providers = core.createProviders ? core.createProviders(env, fetch) : undefined;
-  // Constructor quota stays Infinity: per-message stamped quotaLimit /
-  // mediaMinutesLimit are enforced by the engine (H6a) against the shared
-  // monthly ledger (H6b/H6c).
+  // With a durable backend, quota authority is durable usage (restart-safe
+  // pre-check below), not the in-memory ledger. Without one (explicit
+  // local mode) the shared ledger/meter are the labelled local fallback.
   const engine = core.IngestionEngine
     ? new core.IngestionEngine({
         store, providers, fetchFn: fetch,
-        ...(sharedQuotaLedger ? { quota: sharedQuotaLedger } : {}),
+        ...(!backend && sharedQuotaLedger ? { quota: sharedQuotaLedger } : {}),
         paused: () => (core.ingestionPaused ? core.ingestionPaused(env, null) : false),
       })
     : null;
@@ -302,64 +372,180 @@ async function queueHandler(batch, env = {}, ctx = {}) {
       if (!engine) throw Object.assign(new Error('IngestionEngine unavailable'), { code: 'not_configured' });
       const payload = body.payload || {};
       // H3: trust ONLY the server-stamped identity from enqueue time.
-      // Client payload userId/vaultId were stripped and are ignored here;
-      // an unstamped message is never processed under a guessed identity.
       if (!body.userId || !body.vaultId)
         throw Object.assign(new Error('Queue message has no server-stamped userId/vaultId'), { code: 'unstamped_message' });
+      const userId = String(body.userId);
+      const queueJobId = String(body.jobId || '');
+      // Generation stamped at enqueue (null for pre-generation messages /
+      // local-dev accounts with no app_users row).
+      const generation = body.generation ?? null;
+      const skipDeleted = () => {
+        message.ack?.();
+        results.push({ jobId: queueJobId || null, status: 'skipped', error: 'account_deleting', itemId: null, userId, vaultId: String(body.vaultId), usageRecorded: false });
+      };
+      // Recheck a stale local tombstone (fresh account, generation changed
+      // in another isolate -> clear), then: queued ingestion for a
+      // deleting/deleted account, or stamped with a pre-deletion
+      // generation after delete+re-register, acks and skips — completing
+      // it would recreate item/job/usage/outbox rows. Retrying can never
+      // succeed, so this is a clean ack, not a failure.
+      await handle.refreshAccountTombstone?.(userId).catch(() => null);
+      if (handle.isAccountDeleting?.(userId)) { skipDeleted(); continue; }
+      const strictQueue = !!backend
+        && (isAuthConfigured(env) || String(env.ALLOW_LOCAL_MODE ?? '') !== '1');
+      let acct = null;
+      if (backend?.accountState) {
+        try { acct = await backend.accountState(userId, { fresh: true }); }
+        catch (e) {
+          // Unknown account state: retry, never complete unstamped or
+          // into an unverified generation.
+          if (strictQueue) throw e;
+          acct = null;
+        }
+      }
+      // Strict mode: unstamped jobs and absent accounts never run.
+      if (strictQueue && (generation == null || !acct?.exists)) { skipDeleted(); continue; }
+      if (acct?.deleted) { skipDeleted(); continue; }
+      if (generation != null && acct && (!acct.exists || acct.generation !== Number(generation))) {
+        skipDeleted(); continue;
+      }
+      // Unstamped message (enqueued before generation stamping existed)
+      // for a REGISTERED account cannot be told apart from a pre-deletion
+      // job after delete+re-register: skip it (re-capture). Unstamped
+      // local-dev accounts have no app_users row and still run.
+      if (generation == null && acct?.exists && !acct.deleted) { skipDeleted(); continue; }
+      await handle.readyUser?.(userId, generation);
+      // Idempotent redelivery: already-completed durable job acks as-is.
+      if (backend && queueJobId && handle.getJobFor) {
+        const existing = await handle.getJobFor(userId, queueJobId);
+        if (existing?.generation != null && acct?.exists
+          && Number(existing.generation) !== Number(acct.generation)) {
+          skipDeleted(); continue;
+        }
+        if (existing && ['ready', 'needs_input'].includes(existing.status)) {
+          message.ack?.();
+          results.push({ jobId: queueJobId, status: existing.status, itemId: existing.itemId || null, userId, vaultId: String(body.vaultId), usageRecorded: false, deduped: true });
+          continue;
+        }
+        // Cross-isolate deletion (pre-tombstone messages): no queued job
+        // row and (auth configured, so login always upserts app_users) no
+        // app user = account deleted in another isolate. Skip.
+        if (!existing && isAuthConfigured(env) && backend.getUser
+          && !(await backend.getUser(userId))) {
+          message.ack?.();
+          results.push({ jobId: queueJobId, status: 'skipped', error: 'account_deleting', itemId: null, userId, vaultId: String(body.vaultId), usageRecorded: false });
+          continue;
+        }
+      }
       const durationSec = Number(payload.file?.durationSec ?? payload.file?.duration_sec);
       const mediaMinutes = Number.isFinite(durationSec) && durationSec > 0 ? Math.ceil(durationSec / 60) : 0;
+      // Restart-safe quota pre-check from durable usage.
+      if (backend?.usageSummary && body.quotaLimit != null && Number.isFinite(body.quotaLimit)) {
+        const classified = payload.url && core.classifySource ? core.classifySource(payload.url) : null;
+        if (!classified?.needsInput) {
+          const summary = await backend.usageSummary(userId);
+          const used = summary?.byKind?.item ?? 0;
+          const usedMedia = (summary?.byKind?.mediaMinutes ?? 0) + (summary?.byKind?.media ?? 0);
+          if (used + 1 > body.quotaLimit
+            || (mediaMinutes > 0 && body.mediaMinutesLimit != null && usedMedia + mediaMinutes > body.mediaMinutesLimit)) {
+            if (handle.registerJob && queueJobId)
+              await handle.registerJob(userId, {
+                id: queueJobId, status: 'failed', itemId: null, generation,
+                error: { code: 'quota_exceeded', message: 'Monthly plan quota reached.' },
+                createdAt: body.enqueuedAt || new Date().toISOString(),
+              });
+            await handle.flushPersistence?.(userId);
+            message.ack?.();
+            results.push({ jobId: queueJobId || null, status: 'failed', error: 'quota_exceeded', itemId: null, userId, vaultId: String(body.vaultId) });
+            continue;
+          }
+        }
+      }
       const job = await engine.submit({
-        userId: String(body.userId),
+        userId,
         vaultId: String(body.vaultId),
-        quotaLimit: body.quotaLimit, mediaMinutes,
-        mediaMinutesLimit: body.mediaMinutesLimit, mediaLimit: body.mediaMinutesLimit,
+        store: handle.storeFor ? handle.storeFor(userId, generation) : store,
+        // Durable mode: pre-check above is authority; engine limit would
+        // double-count against an empty in-memory ledger after restart.
+        quotaLimit: backend ? Infinity : body.quotaLimit,
+        mediaMinutes,
+        mediaMinutesLimit: backend ? Infinity : body.mediaMinutesLimit,
+        mediaLimit: backend ? Infinity : body.mediaMinutesLimit,
         url: payload.url || null,
         note: payload.note || payload.body || payload.text || '',
         project: payload.project || null,
         title: payload.title || null,
         file: payload.file || null,
       });
+      // Deletion / delete+re-register may have landed while the engine
+      // ran (possibly in another isolate, with the save gated in flight):
+      // settle this user's pending writes first — the backend guard rolls
+      // back any save that landed after the tombstone — then recheck.
+      try { await handle.flushPersistence?.(userId); }
+      catch (e) {
+        if (e.causeCode !== 'account_deleting' && e.code !== 'account_deleting') throw e;
+        skipDeleted(); continue;
+      }
+      const acctAfter = backend?.accountState
+        ? await backend.accountState(userId, { fresh: true }).catch(() => null) : null;
+      if (handle.isAccountDeleting?.(userId) || acctAfter?.deleted
+        || (strictQueue && !acctAfter?.exists)
+        || (generation != null && acctAfter
+          && (!acctAfter.exists || acctAfter.generation !== Number(generation)))) {
+        skipDeleted(); continue;
+      }
+      const finalJob = {
+        ...job, id: queueJobId || job.id, engineJobId: job.id, userId, generation,
+        createdAt: body.enqueuedAt || job.createdAt || new Date().toISOString(),
+      };
+      delete finalJob._input; delete finalJob._store;
       if (job.status === 'failed' && job.error?.code === 'quota_exceeded') {
-        // Terminal for this month: ack instead of retrying into the DLQ.
-        // No usage recorded, nothing saved.
+        if (handle.registerJob && queueJobId) await handle.registerJob(userId, finalJob);
+        await handle.flushPersistence?.(userId);
         message.ack?.();
-        results.push({ jobId: body.jobId || job.id, status: 'failed', error: 'quota_exceeded', itemId: null, userId: String(body.userId), vaultId: String(body.vaultId) });
+        results.push({ jobId: queueJobId || job.id, status: 'failed', error: 'quota_exceeded', itemId: null, userId, vaultId: String(body.vaultId) });
         continue;
       }
-      if (job.status === 'failed') throw Object.assign(new Error(job.error?.message || 'ingestion failed'), { code: job.error?.code || 'ingestion_failed' });
-      // H6c: record usage on ready only (never needs_input/failed), once
-      // per queue job, into the shared meter the fetch handler reads.
+      if (job.status === 'failed') {
+        if (handle.registerJob && queueJobId) await handle.registerJob(userId, finalJob);
+        await handle.flushPersistence?.(userId);
+        throw Object.assign(new Error(job.error?.message || 'ingestion failed'), { code: job.error?.code || 'ingestion_failed' });
+      }
+      // Save final job durably under the queue id (GET finds it).
+      if (handle.registerJob && queueJobId) {
+        const registered = await handle.registerJob(userId, finalJob);
+        if (registered?.skipped) { skipDeleted(); continue; }
+      }
+      // Usage: durable + idempotent per queue job when backend present;
+      // shared in-memory meter only in explicit local mode.
       let usageRecorded = false;
-      if (job.status === 'ready' && sharedUsageMeter) {
-        const usageKey = String(body.jobId || job.id);
-        if (!queueUsageRecorded.has(usageKey)) {
-          queueUsageRecorded.add(usageKey);
-          sharedUsageMeter.record(String(body.userId), { kind: 'item', units: 1 });
-          if (mediaMinutes > 0)
-            sharedUsageMeter.record(String(body.userId), { kind: 'mediaMinutes', units: mediaMinutes });
-          usageRecorded = true;
+      if (job.status === 'ready' && !job.deduped && !job.duplicate) {
+        if (backend && handle.recordUsageOnce) {
+          const r = await handle.recordUsageOnce(userId, { id: queueJobId || job.id }, mediaMinutes, generation);
+          usageRecorded = !r?.duplicate && !r?.skipped;
+        } else if (sharedUsageMeter) {
+          const usageKey = String(queueJobId || job.id);
+          if (!queueUsageRecorded.has(usageKey)) {
+            queueUsageRecorded.add(usageKey);
+            sharedUsageMeter.record(userId, { kind: 'item', units: 1 });
+            if (mediaMinutes > 0)
+              sharedUsageMeter.record(userId, { kind: 'mediaMinutes', units: mediaMinutes });
+            usageRecorded = true;
+          }
         }
       }
-      // M6/H4: enqueue + flush the vault upsert when sync is configured;
-      // flush re-verifies the repo is private (verifyRepo) and pauses on
-      // public. Best-effort: the item is already committed locally.
-      const sync = makeWorkerVaultSync(env, rawStore, sharedOutbox);
-      if (sync && job.itemId && store.get(job.itemId)) {
-        try {
-          const item = store.get(job.itemId);
-          sync.outbox.enqueue({
-            vaultId: String(body.vaultId),
-            path: item.path || `knowledge/${item.id}.md`,
-            content: core.renderMarkdown ? core.renderMarkdown(item) : `# ${item.title}\n\n${item.body || ''}\n`,
-            action: 'upsert',
-          });
-          await sync.flush(String(body.vaultId));
-        } catch (e) {
-          console.log(JSON.stringify({ level: 'error', event: 'queue_vault_sync_failed', code: e.code || 'sync_failed' }));
-        }
+      // Per-user vault sync: flush to THIS user's mapped repo with THEIR
+      // installation (durable outbox rows included). Best-effort: the item
+      // and outbox row are durable; a later sync retries.
+      let sync = null;
+      try { sync = await handle.flushVaultSync?.(userId, generation); }
+      catch (e) {
+        console.log(JSON.stringify({ level: 'error', event: 'queue_vault_sync_failed', code: e.code || 'sync_failed' }));
       }
+      // Everything durable BEFORE ack.
+      await handle.flushPersistence?.(userId);
       message.ack?.();
-      results.push({ jobId: body.jobId || job.id, status: job.status, itemId: job.itemId || null, userId: String(body.userId), vaultId: String(body.vaultId), usageRecorded });
+      results.push({ jobId: queueJobId || job.id, status: job.status, itemId: job.itemId || null, userId, vaultId: String(body.vaultId), usageRecorded, sync });
     } catch (e) {
       console.log(JSON.stringify({ level: 'error', event: 'queue_ingestion_failed', code: e.code || 'unknown' }));
       message.retry?.();
@@ -369,49 +555,70 @@ async function queueHandler(batch, env = {}, ctx = {}) {
   return results;
 }
 
-// Cron: weekly digest (Mon 08:00 UTC in wrangler.toml) + nightly reconcile.
-// Reconcile calls rebuildIndex when the GitHub App env is configured;
-// otherwise it is an honest no-op stub that logs what is missing.
+// Cron: weekly digest + nightly reconcile/sync.
+// Backend configured: reconcile + sync run PER USER from stored vault
+// mappings (their repo, their installation) — never the raw local store,
+// never the env repo for a tenant. No backend: only explicit local mode
+// (ALLOW_LOCAL_MODE=1) may use the legacy env repo for the local tenant;
+// otherwise scheduled work skips honestly as not_configured.
 async function scheduledHandler(event, env = {}, ctx = {}) {
   const cron = event?.cron || '';
-  handlerFor(env); // ensure shared handler/store exist for this env
-  const store = rawStoreCache.get(env); // raw: rebuild upserts must not echo to outbox
+  const handle = handlerFor(env);
+  const backend = handle.backend || null;
+  const localMode = String(env.ALLOW_LOCAL_MODE ?? '') === '1';
   const out = { cron, at: new Date().toISOString() };
   if (cron === '0 8 * * 1' || event?.kind === 'digest') {
-    const digest = weeklyDigest(store.list());
-    out.digest = { count: digest.count, projects: digest.projects };
-    // Delivery (email/Telegram) activates with those env keys; until then
-    // the digest is available at GET /v1/digest/weekly and via the CLI.
-    console.log(JSON.stringify({ level: 'info', event: 'weekly_digest', count: digest.count }));
+    if (backend?.aggregateCounts) {
+      const agg = await backend.aggregateCounts();
+      out.digest = { count: agg.items, projects: agg.projects, tenants: agg.tenants };
+    } else if (localMode) {
+      const store = rawStoreCache.get(env);
+      const digest = weeklyDigest(store?.list ? store.list() : []);
+      out.digest = { count: digest.count, projects: digest.projects };
+    } else {
+      out.digest = { skipped: 'not_configured', note: 'Digest needs Supabase durable backend (or ALLOW_LOCAL_MODE=1 local-dev).' };
+    }
+    console.log(JSON.stringify({ level: 'info', event: 'weekly_digest', count: out.digest.count ?? null }));
   }
-  if (cron === '30 2 * * *' || event?.kind === 'reconcile') {
-    if (core.rebuildIndex && core.installationToken && env.ONE_BRAIN_VAULT_REPO
-      && env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_APP_INSTALLATION_ID) {
+  const reconcile = cron === '30 2 * * *' || event?.kind === 'reconcile';
+  if (backend?.listVaultMappings) {
+    const mappings = await backend.listVaultMappings();
+    if (reconcile) {
+      const perUser = [];
+      for (const m of mappings) {
+        try { perUser.push({ userId: m.userId, ...(await handle.rebuildUserVault(m.userId)) }); }
+        catch (e) { perUser.push({ userId: m.userId, rebuilt: false, error: e.code || 'rebuild_failed' }); }
+      }
+      out.reconcile = { rebuilt: perUser.some(r => r.rebuilt), users: perUser };
+    }
+    // Every scheduled run flushes each user's durable outbox to their repo.
+    const syncs = [];
+    for (const m of mappings) {
+      try { syncs.push({ userId: m.userId, ...(await handle.flushVaultSync(m.userId)) }); }
+      catch (e) { syncs.push({ userId: m.userId, flushed: false, error: e.code || 'sync_failed' }); }
+    }
+    out.sync = syncs.length === 1 ? syncs[0] : syncs;
+    await handle.flushPersistence?.();
+  } else if (localMode) {
+    if (reconcile) {
       try {
-        const [owner, repo] = String(env.ONE_BRAIN_VAULT_REPO).split('/');
-        const { token } = await core.installationToken({
-          fetchFn: fetch, appId: env.GITHUB_APP_ID,
-          privateKeyPem: String(env.GITHUB_APP_PRIVATE_KEY).replace(/\\n/g, '\n'),
-          installationId: env.GITHUB_APP_INSTALLATION_ID,
-        });
-        out.reconcile = { rebuilt: true, items: await core.rebuildIndex({ fetchFn: fetch, token, owner, repo, store }) };
+        const r = await handle.rebuildUserVault('local');
+        out.reconcile = r.rebuilt
+          ? { rebuilt: true, items: r.items }
+          : { rebuilt: false, skipped: 'not_configured', note: 'Set ONE_BRAIN_VAULT_REPO + GitHub App env for local-tenant reconcile (docs/ACTIVATION.md).' };
       } catch (e) {
         out.reconcile = { rebuilt: false, error: e.code || 'rebuild_failed' };
       }
-    } else {
-      out.reconcile = { rebuilt: false, skipped: 'not_configured', note: 'Set ONE_BRAIN_VAULT_REPO + GitHub App env to enable nightly reconcile (docs/ACTIVATION.md).' };
     }
-    console.log(JSON.stringify({ level: 'info', event: 'nightly_reconcile', ...out.reconcile }));
-  }
-  // M6 drain: every scheduled run flushes the SAME module-scope outbox the
-  // fetch handler enqueues into (sharedOutbox), so saves made between
-  // crons reach the vault repo without a manual sync. Flush re-verifies
-  // the repo is private on every run (verifyCacheMs default 0).
-  const sync = makeWorkerVaultSync(env, store, sharedOutbox);
-  if (sync) {
-    try { out.sync = await sync.flush(env.ONE_BRAIN_VAULT_ID || 'local'); }
+    try { out.sync = await handle.flushVaultSync('local'); }
     catch (e) { out.sync = { flushed: false, error: e.code || 'sync_failed' }; }
+    await handle.flushPersistence?.('local');
+  } else {
+    if (reconcile)
+      out.reconcile = { rebuilt: false, skipped: 'not_configured', note: 'Scheduled reconcile needs Supabase + per-user vault mappings (docs/ACTIVATION.md).' };
+    out.sync = { skipped: 'not_configured' };
   }
+  if (reconcile) console.log(JSON.stringify({ level: 'info', event: 'nightly_reconcile', rebuilt: !!out.reconcile?.rebuilt }));
   return out;
 }
 

@@ -35,27 +35,47 @@ export function assertBindAllowed(env = process.env, host = env.HOST || '127.0.0
   throw Object.assign(new Error(
     `Refusing to bind ${host} without full auth configured`
     + (state.partial ? ` (partial auth env, missing: ${state.missing.join(', ')})` : ' (local mode is open/unauthenticated)')
-    + '. Set GITHUB_OAUTH_CLIENT_ID + GITHUB_OAUTH_CLIENT_SECRET + SESSION_SECRET + ONE_BRAIN_OWNER_GITHUB_LOGINS,'
+    + '. Set a complete sign-in method (GitHub OAuth trio or Supabase Google trio, docs/ACTIVATION.md),'
     + ' bind 127.0.0.1, or set ALLOW_LOCAL_MODE=1 only if you accept exposing an open API.'),
   { code: 'local_mode_bind_refused' });
 }
 /**
- * Optional auto-flush (M6): ONE_BRAIN_SYNC_INTERVAL_SEC > 0 flushes the
- * vault outbox (including CLI/MCP-stdio file-outbox rows, drained by
- * handle.flushVaultSync) on a timer, when GitHub sync is configured.
- * Without the env, sync is manual: POST /v1/vault/sync. Returns the timer
- * or null. The timer is unref'd and cleared when the server closes.
+ * One auto-sync sweep. Backend configured: iterate EVERY stored vault
+ * mapping and flush that user's durable outbox to their own repo (one
+ * user's failure never stops the others). No backend: legacy local
+ * tenant only (env repo / file-outbox drain via handle.flushVaultSync).
+ */
+export async function runSyncIntervalOnce(handle, logSink) {
+  const logFail = (e, userId) => {
+    const line = JSON.stringify({ level: 'error', event: 'vault_sync_interval_failed', code: e.code || 'sync_failed', ...(userId ? { userId } : {}) });
+    if (logSink) logSink(line); else console.error(line);
+  };
+  if (handle?.backend?.listVaultMappings && handle.flushVaultSync) {
+    const mappings = await handle.backend.listVaultMappings();
+    const results = [];
+    for (const m of mappings) {
+      try { results.push({ userId: m.userId, ...(await handle.flushVaultSync(m.userId)) }); }
+      catch (e) { logFail(e, m.userId); results.push({ userId: m.userId, flushed: false, error: e.code || 'sync_failed' }); }
+    }
+    return results;
+  }
+  try {
+    return handle.flushVaultSync ? await handle.flushVaultSync('local') : await handle.vaultSync.flush(handle.vaultId);
+  } catch (e) { logFail(e, 'local'); return { flushed: false, error: e.code || 'sync_failed' }; }
+}
+/**
+ * Optional auto-flush (M6): ONE_BRAIN_SYNC_INTERVAL_SEC > 0 flushes vault
+ * outboxes on a timer — per stored mapping when the durable backend is
+ * configured, else the legacy local tenant. Without the env, sync is
+ * manual: POST /v1/vault/sync. Returns the timer or null (unref'd,
+ * cleared when the server closes).
  */
 export function startSyncInterval(handle, env = process.env, logSink) {
   const sec = Number(env.ONE_BRAIN_SYNC_INTERVAL_SEC);
-  if (!Number.isFinite(sec) || sec <= 0 || !handle?.vaultSync) return null;
-  const timer = setInterval(() => {
-    Promise.resolve(handle.flushVaultSync ? handle.flushVaultSync() : handle.vaultSync.flush(handle.vaultId))
-      .catch((e) => {
-        const line = JSON.stringify({ level: 'error', event: 'vault_sync_interval_failed', code: e.code || 'sync_failed' });
-        if (logSink) logSink(line); else console.error(line);
-      });
-  }, Math.max(10, sec * 1000));
+  const configured = !!(handle?.vaultSync || (handle?.backend?.listVaultMappings && handle?.flushVaultSync));
+  if (!Number.isFinite(sec) || sec <= 0 || !configured) return null;
+  const timer = setInterval(() => { void runSyncIntervalOnce(handle, logSink); },
+    Math.max(10, sec * 1000));
   timer.unref?.();
   return timer;
 }
@@ -80,6 +100,7 @@ export function createApp(store = new VaultStore(defaultVaultPath()), options = 
       }
       const headers = {};
       for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
+      if (!headers['x-forwarded-proto']) headers['x-forwarded-proto'] = req.socket?.encrypted ? 'https' : 'http';
       const out = await handle({ method: req.method, url: req.url, headers, bodyText });
       if (out) {
         res.writeHead(out.status, out.headers);
@@ -122,6 +143,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT || 8787);
   const host = process.env.HOST || '127.0.0.1';
   const auth = isAuthConfigured(process.env);
+  // Auth configured without Supabase durable storage: fail closed at
+  // startup (handler also 503s) unless explicit local-dev flag.
+  if (auth && !(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+    && String(process.env.ALLOW_LOCAL_MODE ?? '') !== '1') {
+    console.error('Refusing to start: auth is configured but Supabase durable storage is not '
+      + '(SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). Tenant data would live in memory/local files. '
+      + 'Set Supabase env (docs/ACTIVATION.md) or ALLOW_LOCAL_MODE=1 only for explicit local-dev.');
+    process.exit(1);
+  }
   try {
     assertBindAllowed(process.env, host);
   } catch (e) {

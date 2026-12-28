@@ -1,278 +1,173 @@
-# Activation — from code-complete to live, click by click
+# Activation — go live on free tiers
 
-Phases 2–5 code is complete in this repo. **Nothing is live until you create
-the accounts below and set the env.** Each step names the exact clicks, the
-env var it produces, and where that var goes. Order matters: GitHub first
-(sign-in + vault), then Supabase, Cloudflare, providers, billing, Telegram,
-domain. You can stop after any step — the app degrades honestly
-(`not_configured` errors, local mode) instead of pretending.
+Launch needs exactly three accounts: **Cloudflare Workers free**,
+**Supabase free** (Google login + database), and a **GitHub App**.
+Queues, R2, billing, Telegram, a custom domain and AI providers are
+**optional adapters** — add them later; the code paths stay, disabled
+until their env is set. Nothing here is live until you do these steps;
+unconfigured features return `503 not_configured`, never a fake success.
 
-Local first (no accounts): `npm test`, then
-`ONE_BRAIN_VAULT=./vault-data npm start` → http://127.0.0.1:8787
-(local mode, loopback only).
+User flow once live: **Sign in with Google → Connect GitHub → Vault
+ready.** Connect GitHub auto-creates a private `one-brain-vault` repo in
+the user's account; if creation is not permitted, the app shows the
+manual fallback box (create it private, tick "Add a README file", Connect,
+select only that repo, Connect again).
 
-> **Fail-closed rules (read before setting any env):**
-> - Auth needs ALL of `GITHUB_OAUTH_CLIENT_ID` +
->   `GITHUB_OAUTH_CLIENT_SECRET` + `SESSION_SECRET` +
->   `ONE_BRAIN_OWNER_GITHUB_LOGINS` (required, single-tenant owner
->   allowlist). Partial auth env = `503 auth_not_configured`, never open
->   local mode. Auth without the owner allowlist also fails closed;
->   non-owner GitHub accounts get `403 not_owner`.
-> - `ALLOW_LOCAL_MODE=1` is the explicit escape hatch that lets the Node
->   server bind beyond loopback / the Worker serve `/v1/*` + `/mcp`
->   without auth. **Warning: that is an open, unauthenticated API.**
->   Never set it in production.
-> - Telegram: `TELEGRAM_ALLOWED_CHAT_IDS` is **required** when
->   `TELEGRAM_WEBHOOK_SECRET` is set (else `503 telegram_not_configured`).
-> - GitHub webhook: `ONE_BRAIN_VAULT_REPO` is **required** when
->   `GITHUB_WEBHOOK_SECRET` is set (else `503 webhook_not_configured`,
->   no reindex and no sync-state change — fail closed).
-> - Quotas/usage are **calendar-month (UTC)** windows: item and
->   media-minute counts reset on the 1st (UTC), in the API, the Worker
->   queue consumer and the core ledger/meter alike.
-> - The Worker store is **non-durable** even with Supabase env set:
->   reads are in-memory per isolate, Supabase is write-through only
->   until Supabase-backed reads are wired. A cold isolate starts empty.
+## Warnings first (free-tier realities)
 
-Secrets rule: values go into `.env` locally (gitignored) or
-`npx wrangler secret put NAME` on Cloudflare. Never into this repo,
-never into chat.
+- **Supabase free projects pause** after inactivity and the free plan
+  allows **2 projects** per organization. A paused project means the API
+  is down until you unpause it in the dashboard. Plan for a paid tier or a
+  keep-alive before real users depend on it; never promise uptime on free.
+- **Cloudflare Workers free** has a **10ms CPU** limit per request.
+  Normal API/MCP/search requests fit; heavy extraction/transcription does
+  not — that is what the optional Queue + paid plan are for.
+- **Google verification/domain:** Google OAuth consent screens in
+  "Testing" mode only allow listed test users. Public launch needs Google
+  verification, which generally requires a **domain you own** with privacy
+  policy/terms pages — a `workers.dev` subdomain may not pass. Budget time
+  for verification; test users work immediately.
+- **never Gemini free tier for user content.** Free-tier Gemini may use
+  inputs for training. If you enable extraction/embeddings, use a **paid**
+  Gemini key (or another provider with a no-training commitment). The app
+  works without any AI provider: notes, search (labelled hash-embedding
+  fallback), MCP and sync need none.
+- The Supabase **service role key bypasses RLS**. It lives only in Worker
+  secrets, never in the browser. Tenant isolation is enforced in the API
+  (every query is `user_id`-scoped) and covered by isolation tests.
 
----
+## 1. Supabase (free): database + Google login
 
-## 1. GitHub OAuth app (sign-in)
+1. Create a project at supabase.com (free tier; note the pause/2-project
+   warning above). Save the project URL, `anon` key and `service_role` key
+   (Settings → API).
+2. Apply migrations in order (SQL editor or Supabase CLI):
+   `supabase/migrations/20261228000001_one_brain.sql`,
+   `20261229000002_search_and_ops.sql`,
+   `20261229000003_multi_tenant_durable.sql`,
+   `20261229000004_vault_mapping_full_name_lower.sql` (normalizes
+   `vault_mappings.full_name` to lowercase; the app stores/queries it
+   lowercase only, matching GitHub's case-insensitive repo names),
+   `20261229000005_account_tombstone_generation.sql` (adds
+   `app_users.deleted_at` + `app_users.generation`: account deletion
+   retains the `app_users` row as a tombstone — PII cleared — and
+   re-registration increments generation, so pre-deletion queue jobs and
+   late writes from other isolates cannot resurrect the account;
+   auth/production writes with no generation stamp or no `app_users`
+   row fail closed — sign in again if a pre-generation session is
+   refused for writes).
+   Migration 3 creates the tenant tables (`app_users`, `vault_mappings`,
+   `tenant_items`, `tenant_projects`, `ingestion_jobs`, `billing_events`,
+   `entitlements`, `webhook_dedupe`), adds tenant columns to existing
+   tables, converts `user_id` to text, drops/recreates RLS policies
+   text-safe (`user_id = auth.uid()::text`) on every tenant table, and
+   adds NON-partial unique `(user_id, record_id)` indexes matching
+   PostgREST `on_conflict=user_id,record_id`.
+   **Not yet verified against real Postgres** (no psql/docker in the
+   build environment): covered by a static SQL test + enforcing fake
+   PostgREST only. Before first production apply, run migrations 1–5 on
+   a throwaway Supabase/Postgres and exercise an upsert per tenant table.
+   If duplicate non-null `(user_id,record_id)` pairs already exist,
+   index creation fails loudly — dedupe first.
+3. Authentication → Providers → **Google**: enable it. Create a Google
+   Cloud OAuth client (Web) and paste its client id/secret into Supabase.
+   In Google Cloud, add the Supabase callback
+   `https://<project>.supabase.co/auth/v1/callback` as an authorized
+   redirect URI.
+4. Authentication → URL Configuration: Site URL = your Worker URL;
+   Redirect URLs include `https://<your-worker>/auth/google/callback`.
 
-1. GitHub → your avatar → **Settings → Developer settings → OAuth Apps →
-   New OAuth App**.
-2. Application name: `One Brain`. Homepage URL: your deployment URL
-   (use `http://127.0.0.1:8787` while testing locally).
-3. Authorization callback URL:
-   `http://127.0.0.1:8787/auth/github/callback` locally, later
-   `https://<your-domain>/auth/github/callback`.
-   (GitHub allows one callback URL per OAuth app — make a second app for
-   production, or update this one when you deploy.)
-4. **Register application** → copy the **Client ID** →
-   `GITHUB_OAUTH_CLIENT_ID`.
-5. **Generate a new client secret** → copy it once →
-   `GITHUB_OAUTH_CLIENT_SECRET`.
-6. Generate a session secret: `openssl rand -hex 32` → `SESSION_SECRET`.
-7. **Required:** `ONE_BRAIN_OWNER_GITHUB_LOGINS=your-login` — only these
-   GitHub logins can sign in (single-tenant). Optional:
-   `STAFF_GITHUB_LOGINS=your-login` for admin/audit/metrics.
-   Optional: `SESSION_TTL_SEC` (default 86400 = 24h).
-8. Restart the API. Public `GET /health` returns only `{"ok":true}`;
-   detailed flags are at `GET /v1/health/detail` (staff/local) and should
-   show `"githubOAuth": true, "session": true`, mode `auth`. Sign in via
-   **Get started** in the PWA.
+## 2. GitHub App (vault connect + sync)
 
-## 2. Private vault repo (per user; yours first)
+1. GitHub → Settings → Developer settings → **GitHub Apps → New**.
+   - Homepage URL: your Worker URL.
+   - Callback URL: `https://<your-worker>/auth/github/connect/callback`
+     (add `https://<your-worker>/auth/github/callback` too if you want
+     GitHub sign-in as an alternative to Google).
+   - Webhook URL: `https://<your-worker>/v1/webhooks/github`; set a webhook
+     secret and keep it for `GITHUB_WEBHOOK_SECRET`.
+   - Permissions: Repository **Contents read/write**, **Metadata read**,
+     and **Administration** (repository creation) so Connect can
+     auto-create the private `one-brain-vault`. Account: **Email read**.
+   - Subscribe to events: Push, Repository, Installation,
+     Installation repositories.
+   - "Where can this GitHub App be installed?" → **Any account**.
+2. Generate a private key (.pem) and note App ID, Client ID, Client secret.
+3. Optional alternative sign-in: a separate GitHub **OAuth App** with
+   callback `https://<your-worker>/auth/github/callback`.
 
-1. GitHub → **New repository** → name `one-brain-vault` → **Private**
-   (this is the critical click) → Create. The PWA onboarding links here
-   prefilled, but check **Private** yourself.
-2. Set `ONE_BRAIN_VAULT_REPO=your-login/one-brain-vault`.
-3. In the PWA **Vault** page, verify it: the API refuses public repos
-   (`vault_public`) and pauses sync if the repo ever becomes public.
+## 3. Cloudflare Workers (free): API + web app
 
-## 3. GitHub App (vault sync + webhooks)
-
-1. GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**.
-2. Name: `One Brain` (must be globally unique; add a suffix if taken).
-   Homepage URL: your deployment URL.
-3. Webhook: Active ✓. Webhook URL:
-   `https://<your-domain>/v1/webhooks/github`.
-   Webhook secret: generate `openssl rand -hex 32` → paste here and set
-   `GITHUB_WEBHOOK_SECRET` to the same value.
-4. Repository permissions — exactly these, nothing more:
-   - **Contents: Read and write**
-   - **Metadata: Read-only** (mandatory)
-   - **Email addresses: Read-only** (account permissions section)
-5. Subscribe to events: **Push**, **Repository**, **Installation**,
-   **Installation repositories**.
-6. "Where can this GitHub App be installed?" → **Only on this account**
-   for your own deployment (switch to Any account before public launch).
-7. **Create GitHub App** → note the **App ID** → `GITHUB_APP_ID`.
-8. Scroll to **Private keys → Generate a private key** → a `.pem` downloads.
-   Its contents → `GITHUB_APP_PRIVATE_KEY` (literal `\n` escapes accepted).
-9. Left sidebar **Install App** → Install → **Only select repositories** →
-   pick `one-brain-vault` → Install.
-10. The install URL ends with the installation id
-    (`.../installations/<id>`) → `GITHUB_APP_INSTALLATION_ID`.
-11. Restart. PWA **Vault → Sync now** should commit; editing a file in the
-    repo should trigger a push webhook and re-index. Every sync flush
-    re-verifies the repo is still private before writing (no cache by
-    default). Node deployments may set `ONE_BRAIN_SYNC_INTERVAL_SEC`
-    (e.g. `300`) to auto-flush the outbox on a timer; without it sync is
-    manual (**Sync now** / `POST /v1/vault/sync`). CLI and MCP-stdio saves
-    queue in `<vault>/.onebrain-outbox.jsonl` and are drained by the next
-    sync, manual or timed. On the Worker, the scheduled cron drains the
-    same shared outbox the fetch handler enqueues into.
-
-## 4. Supabase (search index)
-
-1. supabase.com → **New project** → name `one-brain`, region closest to
-   users, strong database password (store it in your password manager).
-2. Wait for provisioning → **SQL Editor → New query** → paste
-   `supabase/migrations/20261228000001_one_brain.sql` → **Run**.
-3. Repeat with `supabase/migrations/20261229000002_search_and_ops.sql`.
-   (Or with the Supabase CLI: `supabase link` then `supabase db push`.)
-4. **Project Settings → API**: copy Project URL → `SUPABASE_URL`,
-   `anon` key → `SUPABASE_ANON_KEY`, `service_role` key →
-   `SUPABASE_SERVICE_ROLE_KEY` (server only — it bypasses RLS; the API
-   filters by `vault_id` on every query).
-5. Create your vault row (SQL editor), replacing the placeholders:
-   ```sql
-   insert into public.vaults(user_id, repo_full_name)
-   values ('<your auth.users id>', 'your-login/one-brain-vault')
-   returning id;
-   ```
-   The returned id → `ONE_BRAIN_VAULT_ID`.
-   (Sign in once via Supabase Auth GitHub provider, or insert a user in
-   **Authentication → Users**, to get a `user_id`.)
-
-## 5. Cloudflare Worker + Queues + R2
-
-1. dash.cloudflare.com → sign up / log in. Note your `workers.dev`
-   subdomain (Workers & Pages → overview).
-2. Locally: `npx wrangler login` (opens browser, approve).
-3. Create resources:
+1. `npx wrangler login`, set `PUBLIC_BASE_URL` in `wrangler.toml` to your
+   Worker URL, then `npx wrangler deploy`. The web app in `apps/web` is
+   served from the Worker via the `[assets]` binding.
+2. Set secrets (never commit them):
    ```bash
-   npx wrangler queues create one-brain-ingestion
-   npx wrangler queues create one-brain-ingestion-dlq
-   npx wrangler r2 bucket create one-brain-uploads
-   ```
-4. Edit `wrangler.toml`: set `PUBLIC_BASE_URL` to
-   `https://one-brain-api.<your-subdomain>.workers.dev`, uncomment
-   `ONE_BRAIN_VAULT_REPO`, `ONE_BRAIN_VAULT_ID`, `STAFF_GITHUB_LOGINS`.
-5. Set every secret (one command each; paste value when prompted):
-   ```bash
-   npx wrangler secret put GITHUB_OAUTH_CLIENT_ID
-   npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET
-   npx wrangler secret put SESSION_SECRET
-   npx wrangler secret put GITHUB_APP_ID
-   npx wrangler secret put GITHUB_APP_PRIVATE_KEY
-   npx wrangler secret put GITHUB_APP_INSTALLATION_ID
-   npx wrangler secret put GITHUB_WEBHOOK_SECRET
    npx wrangler secret put SUPABASE_URL
    npx wrangler secret put SUPABASE_ANON_KEY
    npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+   npx wrangler secret put SESSION_SECRET          # openssl rand -hex 32
+   npx wrangler secret put GITHUB_APP_ID
+   npx wrangler secret put GITHUB_APP_CLIENT_ID
+   npx wrangler secret put GITHUB_APP_CLIENT_SECRET
+   npx wrangler secret put GITHUB_APP_PRIVATE_KEY  # PEM, \n-escaped ok
+   npx wrangler secret put GITHUB_WEBHOOK_SECRET
+   # optional GitHub sign-in alternative:
+   npx wrangler secret put GITHUB_OAUTH_CLIENT_ID
+   npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET
    ```
-   (Provider/billing/Telegram secrets in steps 6–8.)
-6. Deploy: `npx wrangler deploy`. Open
-   `https://one-brain-api.<subdomain>.workers.dev/health`.
-7. Update the GitHub OAuth callback URL and GitHub App webhook URL to the
-   workers.dev origin (steps 1 and 3), then test sign-in end to end.
-8. Serve the PWA: Cloudflare **Workers & Pages → Create → Pages → Upload
-   assets** → upload the `apps/web` folder, or keep using the Node API for
-   the web UI. (The Worker serves the API; it does not bundle the PWA yet.)
+   Production — and any auth-configured deployment, Node API included —
+   fails closed (`503 supabase_not_configured`, Node refuses to start)
+   until Supabase env is set. `ALLOW_LOCAL_MODE=1` is the only explicit
+   local-dev escape hatch; never set it in production.
+   Per-user vault sync uses each user's stored mapping (repo +
+   installation from Connect GitHub) and mints that installation's
+   token. `ONE_BRAIN_VAULT_REPO`/`GITHUB_APP_INSTALLATION_ID` are legacy
+   LOCAL-tenant only and are never used for another tenant; do not set
+   them for a multi-tenant deployment. GitHub sign-in tenant ids are
+   `gh:<github-id>` (bare-id tenants from earlier builds are orphaned —
+   re-connect/re-import if you had one; `STAFF_USER_IDS` must use the
+   `gh:` form). Staff-by-email requires a verified email.
+3. Staff (metadata-only admin) is optional: set var
+   `STAFF_GITHUB_LOGINS` or `STAFF_EMAILS`/`STAFF_USER_IDS` in wrangler.toml.
 
-Honest limit: the Worker store is **non-durable even with Supabase env
-set** — in-memory per-isolate reads, Supabase write-through only (and
-only when `ONE_BRAIN_VAULT_ID` is a UUID) until Supabase-backed reads
-are wired. Fine for health/webhook checks; not durable storage. Also:
-the Worker refuses `/v1/*` + `/mcp` with `503 auth_not_configured`
-unless auth env is fully configured (step 1, including
-`ONE_BRAIN_OWNER_GITHUB_LOGINS` as a Worker var) — do not work around
-this with `ALLOW_LOCAL_MODE=1` in production (open API).
+## 4. Smoke checklist (real accounts)
 
-## 6. Gemini (extraction + embeddings) — paid key
+- [ ] Open the Worker URL: web app loads; Sign in with Google works.
+- [ ] Connect GitHub: private `one-brain-vault` created (or fallback box
+      shown and manual path completes); Vault shows verified private.
+- [ ] Save a note; search finds it; a second Google/GitHub account cannot
+      see it (search, graph, export, MCP).
+- [ ] Create a PAT; remote MCP `tools/list` + `search_knowledge` work;
+      PAT cannot export or manage tokens.
+- [ ] Download graph SVG + JSON export; contents are only your items.
+- [ ] Restart/cold isolate: data still there (Supabase durable).
+- [ ] Push a Markdown edit to the vault repo: webhook re-indexes it.
+- [ ] Make the vault repo public (test account): sync pauses, no writes.
 
-1. aistudio.google.com → **Get API key** → create key in a Google Cloud
-   project **with billing enabled**. The free tier may train on inputs —
-   do not use it for user content.
-2. `GEMINI_API_KEY` → `.env` / `wrangler secret put GEMINI_API_KEY`.
-3. Optional `GEMINI_MODEL` to pin a model. Without this key, extraction
-   uses the labelled local fallback and YouTube ingestion fails honestly.
+## 5. Optional adapters (later, each independent)
 
-## 7. Groq (audio transcription)
+- **Queues** (ingestion off the request path) and **R2** (uploads):
+  uncomment the bindings in `wrangler.toml`, create queue/bucket, redeploy.
+- **Crons** (weekly digest, nightly reconcile): uncomment `[triggers]`.
+- **Billing** (Dodo/Paddle): `BILLING_PROVIDER`, API key, product ids,
+  `BILLING_WEBHOOK_SECRET`; webhook to `/v1/webhooks/billing`.
+- **Telegram capture**: bot token + webhook secret + allowed chat ids +
+  `TELEGRAM_USER_ID` (the tenant captures belong to). All four are
+  required — without `TELEGRAM_USER_ID` capture fails closed (503).
+- **AI providers**: paid Gemini key and/or Groq key. Never Gemini free
+  tier for user content (see warnings).
+- **Custom domain**: add in Cloudflare; update `PUBLIC_BASE_URL`, Supabase
+  redirect URLs, GitHub App callbacks, Google consent screen.
 
-1. console.groq.com → **API Keys → Create API Key**.
-2. `GROQ_API_KEY` → env/secret. Without it, audio uploads return
-   `provider_not_configured` instead of a fake transcript.
+## Local development (no accounts)
 
-## 8. Billing — Dodo Payments (or Paddle)
-
-Dodo (default, `BILLING_PROVIDER=dodo`):
-
-1. dodopayments.com → create account, complete business/KYC verification
-   (Merchant of Record: they handle GST/VAT and invoices).
-2. **Products → Create**: `One Brain Plus` $4/month subscription →
-   product id → `BILLING_PRODUCT_PLUS`. Repeat `One Brain Pro` $9/month →
-   `BILLING_PRODUCT_PRO`.
-3. **Developer → API Keys** → create key → `DODO_API_KEY`.
-4. **Developer → Webhooks → Add endpoint**:
-   `https://<your-domain>/v1/webhooks/billing`, subscribe to subscription
-   and payment events → copy the signing secret → `BILLING_WEBHOOK_SECRET`.
-5. Test with Dodo test mode first: upgrade in PWA **Usage**, pay with a
-   test card, confirm the webhook flips the plan and a duplicate delivery
-   is idempotent.
-
-Paddle instead: `BILLING_PROVIDER=paddle`, `PADDLE_API_KEY`, price ids in
-`BILLING_PRODUCT_PLUS/PRO`, webhook to the same URL, secret in
-`BILLING_WEBHOOK_SECRET`.
-
-## 9. Telegram capture bot
-
-1. In Telegram, message **@BotFather** → `/newbot` → name + username →
-   copy the token → `TELEGRAM_BOT_TOKEN`.
-2. Choose a webhook secret: `openssl rand -hex 32` →
-   `TELEGRAM_WEBHOOK_SECRET`.
-3. Register the webhook (replace placeholders):
-   ```bash
-   curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-     -d "url=https://<your-domain>/v1/capture/telegram" \
-     -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>"
-   ```
-4. Message your bot once, get your chat id (e.g. via @userinfobot), set
-   `TELEGRAM_ALLOWED_CHAT_IDS=<id>` so only you can capture. This is
-   **required**: with a webhook secret but no allowlist the endpoint
-   returns `503 telegram_not_configured` and captures nothing.
-5. Send the bot a link or note; it should land in Inbox (social links as
-   link cards — never scraped). Telegram captures count against the
-   owner's quota/entitlement bucket: by default the first login in
-   `ONE_BRAIN_OWNER_GITHUB_LOGINS`; set `TELEGRAM_OWNER_USER_ID` only to
-   match a different billing `user_id`. A failed capture is **not**
-   dedupe-marked, so Telegram redelivery reprocesses it.
-
-## 10. Domain + DNS (when ready)
-
-1. Buy/transfer a domain into Cloudflare (or add the zone).
-2. Workers & Pages → `one-brain-api` → **Settings → Domains & Routes →
-   Add custom domain** → `api.<domain>` (and the Pages project for
-   `app.<domain>` / apex).
-3. Update `PUBLIC_BASE_URL`, `MCP_AUDIENCE`, GitHub OAuth callback, GitHub
-   App webhook, billing webhook, Telegram webhook to the new origin.
-4. Set `COOKIE_SECURE=1`.
-
-## 11. Smoke checklist (after each activation step)
-
-- [ ] `GET /health` returns `{"ok":true}`; `GET /v1/health/detail`
-      (staff/local) mode + configured flags match what you just set.
-- [ ] A non-owner GitHub account gets `403 not_owner` at sign-in.
-- [ ] Sign in with GitHub; `/v1/me` shows your login.
-- [ ] Create a read token; `POST /mcp` tools/list works; save is refused.
-- [ ] Create a capture token; connect Cursor/Claude Code; save + search.
-- [ ] Vault verify: private ok; a public test repo is refused.
-- [ ] Sync now commits to the vault repo; edit in GitHub → re-index.
-- [ ] Instagram link → link card, never scraped. Article link → summary.
-- [ ] Export downloads a .tar with your items.
-- [ ] Billing test-mode upgrade flips plan; duplicate webhook is a no-op.
-- [ ] Telegram note lands in Inbox; wrong secret is rejected.
-- [ ] `ONE_BRAIN_PAUSE_INGESTION=1` pauses capture, reads still work.
-- [ ] CI green (docs/ci/README.md to activate the workflow).
-
-## 12. Cost notes (verify current pricing before committing)
-
-- **GitHub**: free for private repos + Apps at this scale.
-- **Supabase**: free tier to start; Pro (~$25/mo) when you outgrow it.
-- **Cloudflare Workers/Queues/R2**: free tier covers early alpha; paid
-  Workers plan (~$5/mo) raises limits. Queues/R2 are usage-priced, small
-  at this volume.
-- **Gemini**: paid per token; extraction is short prompts — set a budget
-  alert in Google Cloud. This is the main variable cost; quotas in
-  `PLANS` (20/120/400 items) bound it per user.
-- **Groq**: per audio minute; media-minute quotas bound it.
-- **Dodo/Paddle**: Merchant-of-Record percentage per transaction, no
-  monthly fee. At $4/$9, check the effective take after fees + taxes.
-- Rule from the blueprint: limits gate new processing only — a lapsed or
-  over-quota user never loses read/export access to their own brain.
+`npm start` with no auth env = local-dev mode on loopback: file vault,
+labelled `x-one-brain-mode: local`. Multiple dev users for isolation
+testing: send header `x-one-brain-dev-user: alice` (or cookie
+`one_brain_dev_user`). Dev users are never honoured when auth is
+configured or in production. Local-dev limit: without Supabase there is
+no durable deletion tombstone/generation — account deletion is an
+in-process tombstone only (a deleted dev user stays blocked until the
+process restarts) with no cross-process resurrection guarantee. The
+durable guarantees require the Supabase backend + migrations 1–5.

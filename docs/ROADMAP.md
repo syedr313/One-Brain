@@ -5,7 +5,12 @@ Core vault format, redaction, hybrid ranking (hash-vector fallback),
 context packs, Entire collector adapter, MCP stdio tools, HTTP API,
 PWA, CLI, Supabase migration SQL, tests + smoke.
 
-## Phases 2–5 — code complete, activation pending (2026-12-29)
+## Phases 2–5 + multi-tenant durable — code complete, activation pending (2026-12-29)
+Multi-tenancy (no owner gate), durable Supabase backend, Google login via
+Supabase Auth, GitHub connect with auto-created private vault + fallback,
+graph/SVG/Mermaid/JSON export, Worker-served web app. Launch = Cloudflare
+Workers free + Supabase free + GitHub App; queues/R2/billing/Telegram/
+domain optional.
 All of the following is implemented and tested with mocked providers.
 **None of it is live** until the operator accounts in
 [ACTIVATION.md](ACTIVATION.md) exist; activation is env-only.

@@ -24,12 +24,13 @@ pauses sync if one becomes public). CLI/MCP-stdio saves queue in
 next API sync — manual (`POST /v1/vault/sync` / PWA **Sync now**) or
 automatic with `ONE_BRAIN_SYNC_INTERVAL_SEC=<seconds>` on the Node API.
 
-## Going live (Phases 2–5 code is done; this is accounts + env)
-Follow **[ACTIVATION.md](ACTIVATION.md)** click by click:
-GitHub OAuth app → private vault repo → GitHub App (Contents RW, Metadata R,
-Email R; webhook events) → Supabase project + both migrations → Cloudflare
-Worker/Queues/R2 + secrets → Gemini paid key → Groq key → Dodo/Paddle +
-webhook → Telegram bot → domain/DNS → smoke checklist.
+## Going live (accounts + env only)
+Follow **[ACTIVATION.md](ACTIVATION.md)**: Supabase free (Google provider
++ 5 migrations) → GitHub App (Contents RW, Metadata R, Administration for
+repo creation, Email R; webhook) → Cloudflare Workers free (web app via
+assets binding) + secrets → smoke checklist. Queues/R2/billing/Telegram/
+domain/AI providers are optional adapters. User flow: Sign in with
+Google → Connect GitHub → Vault ready.
 
 Env reference: `.env.example` (grouped, no values). On Cloudflare the same
 names go in `wrangler secret put`; non-secret vars live in `wrangler.toml`.
@@ -41,11 +42,10 @@ Workflow template in `docs/ci/ci.yml`; upload instructions in
 ## Honest limits
 - Nothing above is live until the accounts exist. Unconfigured features
   return `503 not_configured` with the fix — never a fake success.
-- The Worker store is non-durable even with Supabase env set (in-memory
-  reads, Supabase write-through only until Supabase-backed reads are
-  wired); the PWA is served by the Node API or Cloudflare Pages, not yet
-  bundled into the Worker. Auth requires ONE_BRAIN_OWNER_GITHUB_LOGINS;
-  partial auth fails closed; ALLOW_LOCAL_MODE=1 is an open-API override,
-  never for production (docs/ACTIVATION.md).
+- Production state is durable in Supabase; the Worker serves the web app
+  via its assets binding and fails closed without Supabase env. The local
+  file vault is local-dev only (multi dev users via `x-one-brain-dev-user`).
+  Partial auth fails closed; ALLOW_LOCAL_MODE=1 is an open-API override,
+  never for production (docs/ACTIVATION.md free-tier warnings).
 - Search embeddings are a labelled local hash fallback until Gemini is
   configured. A private repo is not end-to-end encrypted.

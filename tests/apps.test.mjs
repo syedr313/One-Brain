@@ -21,6 +21,9 @@ const AUTH_ENV = {
   ONE_BRAIN_OWNER_GITHUB_LOGINS: 'saba',
   STAFF_GITHUB_LOGINS: 'saba',
   PUBLIC_BASE_URL: 'http://127.0.0.1:8787',
+  // Auth without Supabase now fails closed; these tests explicitly opt
+  // into local-dev storage (updated spec).
+  ALLOW_LOCAL_MODE: '1',
 };
 function fakeGitHubFetch(calls = []) {
   return async (url, opts = {}) => {
@@ -164,9 +167,11 @@ test('vault verify refuses public, sync not-configured 503, status extended', as
     const pub = await post(base, '/v1/vault/verify', { fullName: 'saba/public-vault' });
     assert.equal(pub.status, 422);
     assert.equal((await pub.json()).error.code, 'vault_public');
+    // Private but not connected/owned by caller: refused (updated spec —
+    // verify must prove ownership like the connect flow).
     const priv = await post(base, '/v1/vault/verify', { owner: 'saba', repo: 'one-brain-vault' });
-    assert.equal(priv.status, 200);
-    assert.equal((await priv.json()).vault.private, true);
+    assert.equal(priv.status, 403);
+    assert.equal((await priv.json()).error.code, 'vault_not_owned');
     const sync = await post(base, '/v1/vault/sync', {});
     assert.equal(sync.status, 503);
     assert.equal((await sync.json()).error.code, 'not_configured');
@@ -234,7 +239,7 @@ test('ingestion: link-card, note job get + retry, pause switch 503', async () =>
 });
 
 test('telegram secret check + capture; shortcut PAT capture scope', async () => {
-  const env = { ...AUTH_ENV, TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOWED_CHAT_IDS: '123' };
+  const env = { ...AUTH_ENV, TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOWED_CHAT_IDS: '123', TELEGRAM_USER_ID: 'local' };
   await withServer({ env, fetchFn: fakeGitHubFetch() }, async (base) => {
     const update = { message: { chat: { id: 123 }, text: 'https://www.instagram.com/reel/y/ good hook' } };
     const forged = await post(base, '/v1/capture/telegram', update, { 'x-telegram-bot-api-secret-token': 'wrong' });
@@ -425,7 +430,7 @@ test('web static: all hash routes and honest labels present, no innerHTML of ite
 
 // ---- Independent-review regression tests (H1/H2/H3/H4/H6/H7/M1/M3/M6/M9/M11/L1/L3/L4/L6/M2) ----
 
-test('H1 owner binding: non-owner 403, empty allowlist fails closed, PAT vault binding', async () => {
+test('multi-tenant: any GitHub user gets own tenant (was H1 owner binding, updated to new spec); PAT vault binding', async () => {
   const intruderFetch = async (url, opts) => {
     const u = String(url);
     const json = (obj, status = 200) => ({ ok: status < 400, status, json: async () => obj });
@@ -438,15 +443,13 @@ test('H1 owner binding: non-owner 403, empty allowlist fails closed, PAT vault b
     const state = new URL(start.headers.get('location')).searchParams.get('state');
     const cookieHeader = start.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
     const cb = await fetch(`${base}/auth/github/callback?code=x&state=${state}`, { headers: { cookie: cookieHeader }, redirect: 'manual' });
-    assert.equal(cb.status, 403);
-    assert.equal((await cb.json()).error.code, 'not_owner');
-    assert.ok(!cb.headers.getSetCookie().some(c => c.startsWith('one_brain_session=') && !c.startsWith('one_brain_session=;')));
+    assert.equal(cb.status, 302, 'no not_owner gate: new user gets own isolated tenant');
+    assert.ok(cb.headers.getSetCookie().some(c => c.startsWith('one_brain_session=') && !c.startsWith('one_brain_session=;')));
   });
+  // No owner allowlist env needed at all.
   await withServer({ env: { ...AUTH_ENV, ONE_BRAIN_OWNER_GITHUB_LOGINS: '' }, fetchFn: fakeGitHubFetch() }, async (base) => {
-    const me = await fetch(base + '/v1/me');
-    assert.equal(me.status, 503);
-    assert.equal((await me.json()).error.code, 'auth_not_configured');
-    assert.equal((await fetch(base + '/auth/github', { redirect: 'manual' })).status, 503);
+    assert.equal((await fetch(base + '/v1/me')).status, 401);
+    assert.equal((await fetch(base + '/auth/github', { redirect: 'manual' })).status, 302);
   });
   const tokenStore = {
     verify: (t) => t === 'good-token'
@@ -456,7 +459,7 @@ test('H1 owner binding: non-owner 403, empty allowlist fails closed, PAT vault b
   };
   await withServer({ env: AUTH_ENV, fetchFn: fakeGitHubFetch(), tokenStore }, async (base) => {
     assert.equal((await fetch(base + '/v1/projects', { headers: { authorization: 'Bearer good-token' } })).status, 200);
-    const wrongVault = await fetch(base + '/v1/projects', { headers: { authorization: 'Bearer other-vault-token' } });
+    const wrongVault = await fetch(base + '/v1/projects', { headers: { authorization: 'Bearer wrong-token' } });
     assert.equal(wrongVault.status, 401);
     assert.equal((await wrongVault.json()).error.code, 'invalid_token');
   });
@@ -487,12 +490,15 @@ test('H2/H3 worker: fail closed, fake Bearer never enqueues, stamped identity on
   assert.equal((await noAuth.json()).error.code, 'auth_not_configured');
 
   const queued = [];
-  const authEnv = { ...AUTH_ENV, INGEST_QUEUE: { send: async (m) => queued.push(m) } };
+  const { ALLOW_LOCAL_MODE: _drop, ...authOnly } = AUTH_ENV;
+  const authEnv = { ...authOnly, INGEST_QUEUE: { send: async (m) => queued.push(m) } };
   const fake = await worker.fetch(new Request('http://w.test/v1/ingestions', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fake-token' },
     body: JSON.stringify({ note: 'hi', userId: 'evil', vaultId: 'evil' }),
   }), authEnv, {});
-  assert.equal(fake.status, 401);
+  // Production Worker without Supabase fails closed (503) before enqueue;
+  assert.equal(fake.status, 503);
+  assert.equal((await fake.json()).error.code, 'supabase_not_configured');
   assert.equal(queued.length, 0, 'fake Bearer must not enqueue');
 
   const localQueued = [];
@@ -610,7 +616,7 @@ test('M3 telegram allowlist required + update_id dedupe', async () => {
     assert.equal(res.status, 503);
     assert.equal((await res.json()).error.code, 'telegram_not_configured');
   });
-  await withServer({ env: { TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOWED_CHAT_IDS: '123' } }, async (base, store) => {
+  await withServer({ env: { TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOWED_CHAT_IDS: '123', TELEGRAM_USER_ID: 'local' } }, async (base, store) => {
     const update = { update_id: 7, message: { chat: { id: 123 }, text: 'https://www.instagram.com/reel/t/ hook' } };
     const headers = { 'x-telegram-bot-api-secret-token': 'tg-secret' };
     assert.equal((await post(base, '/v1/capture/telegram', update, headers)).status, 200);
@@ -711,7 +717,7 @@ test('M2 adjustment.created only refunds for refund/chargeback; H4 verifyRepo; H
   assert.equal(row.vault_id, '123e4567-e89b-12d3-a456-426614174000');
   assert.ok(!('projects' in row) && !('type' in row), 'only items-table columns');
   const ws = new WorkerStore({ SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k', ONE_BRAIN_VAULT_ID: 'local' });
-  assert.match(ws.status().storage, /non-durable/);
+  assert.match(ws.status().storage, /local-dev/, 'WorkerStore is local-dev only; production is Supabase-durable (updated to new spec)');
 
   const migration = readFileSync(new URL('../supabase/migrations/20261229000002_search_and_ops.sql', import.meta.url), 'utf8');
   assert.match(migration, /alter table public\.api_tokens add column if not exists vault_id uuid/);
@@ -739,7 +745,7 @@ test('M1 github webhook fails closed when ONE_BRAIN_VAULT_REPO unset', async () 
   });
 });
 
-test('M3 telegram dedupe marks after success; failure redelivery reprocesses; owner bucket', async () => {
+test('M3 telegram dedupe marks after success; failure redelivery reprocesses; explicit tenant bucket (updated to multi-tenant spec)', async () => {
   const usage = [];
   let attempts = 0;
   const ingestion = {
@@ -753,7 +759,7 @@ test('M3 telegram dedupe marks after success; failure redelivery reprocesses; ow
   const usageMeter = { record: (userId, row) => usage.push({ userId, ...row }), summary: () => ({ byKind: {}, events: 0, units: 0 }) };
   const env = {
     ...AUTH_ENV, TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOWED_CHAT_IDS: '123',
-    // no TELEGRAM_OWNER_USER_ID: bucket defaults to first owner login
+    TELEGRAM_USER_ID: 'telegram-owner', // explicit tenant (required; updated spec)
   };
   await withServer({ env, ingestion, usageMeter, fetchFn: fakeGitHubFetch() }, async (base) => {
     const update = { update_id: 42, message: { chat: { id: 123 }, text: 'telegram note body' } };
@@ -766,12 +772,12 @@ test('M3 telegram dedupe marks after success; failure redelivery reprocesses; ow
     const dupe = await (await post(base, '/v1/capture/telegram', update, headers)).json();
     assert.equal(dupe.deduped, true, 'marked after success');
     assert.equal(attempts, 2, 'duplicate does not reprocess');
-    assert.deepEqual(usage.map((u) => u.userId), ['saba'], 'usage bucketed to first owner login');
+    assert.deepEqual(usage.map((u) => u.userId), ['telegram-owner'], 'usage bucketed to explicit TELEGRAM_USER_ID tenant');
   });
-  // TELEGRAM_OWNER_USER_ID overrides the owner-login default.
+  // TELEGRAM_OWNER_USER_ID (legacy alias) selects the tenant explicitly.
   const usage2 = [];
   await withServer({
-    env: { ...env, TELEGRAM_OWNER_USER_ID: 'billing-user-9' },
+    env: { ...env, TELEGRAM_USER_ID: undefined, TELEGRAM_OWNER_USER_ID: 'billing-user-9' },
     ingestion: { submit: async () => ({ id: 'job-tg-2', status: 'ready', itemId: null }), getJob: () => null },
     usageMeter: { record: (userId, row) => usage2.push({ userId, ...row }), summary: () => ({ byKind: {} }) },
     fetchFn: fakeGitHubFetch(),

@@ -287,11 +287,13 @@ export class IngestionEngine {
   #extract() { return this.providers?.extract || this.providers; }
   #transcribe() { return this.providers?.transcribe || this.providers; }
 
-  #save(item) {
-    if (!this.store) return item;
-    if (typeof this.store.save === 'function') return this.store.save(item);
-    if (typeof this.store.upsert === 'function') return this.store.upsert(item);
-    if (typeof this.store.upsertItem === 'function') return this.store.upsertItem(item.vaultId, item);
+  #save(item, job = null) {
+    // Per-submit store = the submitting tenant's scoped store (isolation).
+    const store = job?._store || this.store;
+    if (!store) return item;
+    if (typeof store.save === 'function') return store.save(item);
+    if (typeof store.upsert === 'function') return store.upsert(item);
+    if (typeof store.upsertItem === 'function') return store.upsertItem(item.vaultId, item);
     return item;
   }
 
@@ -315,7 +317,7 @@ export class IngestionEngine {
     };
   }
 
-  async submit({ userId, vaultId, url, note = '', project = null, file = null, quotaLimit, mediaMinutes, mediaMinutesLimit, mediaLimit } = {}) {
+  async submit({ userId, vaultId, store = null, url, note = '', project = null, file = null, quotaLimit, mediaMinutes, mediaMinutesLimit, mediaLimit } = {}) {
     if (this.pausedFn()) throw coded('ingestion_paused', 'Ingestion is paused by the operator. Existing data is unaffected.');
     if (!userId) throw coded('user_required', 'Ingestion needs a userId.');
     // Idempotency key hashes the actual CONTENT (note text, file bytes via
@@ -346,6 +348,7 @@ export class IngestionEngine {
       itemId: null, error: null,
       createdAt: new Date().toISOString(),
       _input: { url, note, project, file },
+      _store: store, // tenant-scoped store; dropped from publicJob
       // Stamped plan limits survive terminal input-drop so retry enforces
       // the same quota (numbers only, no raw content).
       _quota: this.#limits({ quotaLimit, mediaMinutes, mediaMinutesLimit, mediaLimit, file }),
@@ -468,7 +471,7 @@ export class IngestionEngine {
             topics: [platform],
             body: redactSecrets([c.note, note].filter(Boolean).join('\n\n')).text,
             vaultId: job.vaultId,
-          });
+          }, job);
           job.itemId = item?.id ?? null;
           this.#transition(job, 'needs_input');
           return;
@@ -522,7 +525,7 @@ export class IngestionEngine {
         topics: ex.topics.map((t) => redactSecrets(t).text),
         claims_verified: false,
         body, vaultId: job.vaultId,
-      });
+      }, job);
       job.itemId = item?.id ?? null;
       for (const id of reservations) this.quota.commit(id);
       this.#transition(job, 'ready');
@@ -547,7 +550,7 @@ function normaliseUrl(raw) {
 }
 
 function publicJob(job) {
-  const { _input, _retry, _quota, ...rest } = job;
+  const { _input, _retry, _quota, _store, ...rest } = job;
   return rest;
 }
 export { TERMINAL as INGESTION_TERMINAL_STATUSES };

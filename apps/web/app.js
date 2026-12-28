@@ -9,6 +9,17 @@ const DEMO = [{ id: 'demo-1', title: 'Demo seed (offline): use Supabase auth', k
 let online = false;
 let mode = 'unknown';
 let health = null;
+let appConfig = { googleAuth: false, githubAuth: false, githubConnect: false };
+// Sign-in links render only for configured providers (GET /v1/config,
+// booleans only): a GitHub link that 503s is worse than no link.
+function signInLinks() {
+  const p = el('p');
+  const links = [];
+  if (appConfig.googleAuth) links.push(link('/auth/google', 'Sign in with Google'));
+  if (appConfig.githubAuth) links.push(link('/auth/github', 'Sign in with GitHub'));
+  links.forEach((l, i) => { if (i) p.append(document.createTextNode(' · ')); p.append(l); });
+  return p;
+}
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -104,8 +115,9 @@ function showError(main, err) {
   c.append(el('p', err.message || String(err)));
   if (err.fix) c.append(el('p', err.fix, 'hint'));
   if (err.status === 401) {
-    const p = el('p');
-    p.append(link('/auth/github', 'Sign in with GitHub'), document.createTextNode(' · '), link('#/onboarding', 'Get started guide'));
+    const p = signInLinks();
+    if (p.childNodes.length) p.append(document.createTextNode(' · '));
+    p.append(link('#/onboarding', 'Get started guide'));
     c.append(p);
   }
   main.append(c);
@@ -394,6 +406,12 @@ async function viewVault(main) {
     }, 'ghost'),
     document.createTextNode(' '),
     link('/v1/export', 'Download vault export (.tar)'),
+    document.createTextNode(' · '),
+    link('/v1/export.json', 'Download JSON export'),
+    document.createTextNode(' · '),
+    link('/v1/graph.svg', 'Download graph (SVG)'),
+    document.createTextNode(' · '),
+    link('/v1/graph.mermaid', 'Graph (Mermaid)'),
   );
   const limits = card('Honest limits');
   const ul = el('ul');
@@ -512,18 +530,29 @@ async function viewAdmin(main) {
 function viewOnboarding(main) {
   main.append(el('h2', 'Get started'));
   const steps = [
-    ['1. Sign in with GitHub', 'One Brain uses GitHub sign-in only — no new password. In local mode (no auth env yet) you can skip this and use the app on loopback.', link('/auth/github', 'Sign in with GitHub')],
-    ['2. Create your private vault repo', 'Create a new repository named one-brain-vault and make sure Private is selected. This repo is your brain — you own it, and One Brain refuses to write to a public repo.', (() => { const a = link('https://github.com/new?name=one-brain-vault&description=One%20Brain%20private%20vault', 'Create private vault repo on GitHub'); a.rel = 'noreferrer noopener'; return a; })()],
-    ['3. Install the One Brain GitHub App', 'Install the app on that one repository only (Contents read/write, Metadata read). The operator provides the install link once the app is created — see docs/ACTIVATION.md. Then verify it in Vault.', link('#/vault', 'Verify vault repo')],
-    ['4. Save your first decision', 'Capture one real decision with its why. That is the unit agents retrieve later, with its source id.', link('#/home', 'Capture a note')],
-    ['5. Connect an agent', 'Create a token and add the MCP config to Cursor, Antigravity, Claude Code or Codex. Ask the agent what you decided — it should cite the source id.', link('#/connect', 'Connect agents')],
+    ['1. Sign in with Google', 'Sign in with Google (via Supabase Auth) — no new password. GitHub sign-in also works when configured. Your account is isolated: nobody else can read your brain.', signInLinks()],
+    ['2. Connect GitHub', 'Connect GitHub and One Brain creates a private one-brain-vault repository for you and verifies it is private and selected. This repo is your brain — you own it, and One Brain refuses to write to a public repo.', link('/auth/github/connect', 'Connect GitHub')],
+    ['3. Vault ready', 'Vault ready. Save your first decision with its why — that is the unit agents retrieve later, with its source id. Then create a token and connect an agent over MCP.', link('#/connect', 'Connect agents')],
   ];
   for (const [title, text, action] of steps) {
     const c = card(title);
     c.append(el('p', text), action);
     main.append(c);
   }
-  main.append(el('p', 'Honest state: the code for all of this is in the repo. A hosted deployment is live only after the operator completes docs/ACTIVATION.md (GitHub App, Supabase, Cloudflare, billing). Until then this runs locally.', 'hint warn'));
+  // Manual fallback box: shown when automatic creation is not possible.
+  const fallback = card('If Connect GitHub cannot create the repo');
+  const fbLink = link('https://github.com/new?name=one-brain-vault&visibility=private', 'Create private one-brain-vault on GitHub');
+  fbLink.rel = 'noreferrer noopener';
+  const ol = el('ol');
+  for (const t of [
+    'Open the link, keep visibility Private, tick "Add a README file", then Create repository.',
+    'Click Connect GitHub and install/authorize the One Brain GitHub App.',
+    'When GitHub asks which repositories, select only that repo (one-brain-vault).',
+    'Return here and click Connect GitHub again — One Brain verifies it is private and selected.',
+  ]) ol.append(el('li', t));
+  fallback.append(ol, fbLink, el('p', 'Then: ', 'hint'), link('/auth/github/connect', 'Connect GitHub'));
+  main.append(fallback);
+  main.append(el('p', 'Honest state: hosted use needs the operator accounts in docs/ACTIVATION.md (Supabase, Cloudflare, GitHub App). Until then this runs in local-dev mode on loopback.', 'hint warn'));
 }
 
 function tableOf(rows) {
@@ -656,6 +685,7 @@ const ROUTES = {
   refunds: viewRefunds, changelog: viewChangelog, status: viewStatus,
 };
 async function refreshStatus() {
+  try { appConfig = await api('/v1/config'); } catch { /* keep defaults: links hidden */ }
   try {
     health = await api('/v1/health/detail').catch(() => api('/health'));
     online = true;

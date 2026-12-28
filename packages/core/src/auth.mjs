@@ -147,8 +147,10 @@ export async function verifyVaultRepo({ fetchFn = fetch, token, owner, repo } = 
   let json = null;
   try { json = await res.json(); } catch { /* below */ }
   if (!res.ok || !json) {
-    throw coded('vault_repo_unreachable',
+    const err = coded('vault_repo_unreachable',
       `Could not read vault repo ${owner}/${repo} (HTTP ${res.status})${json?.message ? `: ${json.message}` : ''}.`);
+    err.status = res.status;
+    throw err;
   }
   if (json.private !== true) {
     throw coded('vault_public',
